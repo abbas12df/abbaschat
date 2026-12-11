@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:qqqq/features/auth/services/auth_service.dart';
+import '../../../core/theme/nisaba_theme.dart';
+import '../../../core/widgets/nisaba_card.dart';
+import '../../auth/services/auth_service.dart';
 
 class AccountSettingsScreen extends ConsumerWidget {
   const AccountSettingsScreen({super.key});
@@ -10,163 +13,516 @@ class AccountSettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final user = FirebaseAuth.instance.currentUser;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+
+    final initial = (user?.displayName?.trim().isNotEmpty == true
+            ? user!.displayName!.trim()[0]
+            : (user?.email?.trim().isNotEmpty == true
+                ? user!.email!.trim()[0]
+                : 'م'))
+        .toUpperCase();
 
     return Scaffold(
       appBar: AppBar(title: const Text('الحساب')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          // Info Card
-          Card(
-            elevation: 0,
-            color: theme.colorScheme.surfaceContainerHigh,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                children: [
-                  CircleAvatar(
-                    radius: 30,
+          // Profile Info Card
+          NisabaCard(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: [
+                // Avatar with gradient halo
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const LinearGradient(
+                      colors: [NisabaTheme.primary, NisabaTheme.secondary],
+                    ),
+                  ),
+                  child: CircleAvatar(
+                    radius: 36,
+                    backgroundColor: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFE2E8F0),
                     backgroundImage: user?.photoURL != null
                         ? NetworkImage(user!.photoURL!)
                         : null,
-                    child: user?.photoURL == null
-                        ? const Icon(Icons.person, size: 30)
+                    onBackgroundImageError: user?.photoURL != null
+                        ? (exception, stackTrace) {}
                         : null,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    user?.displayName ?? 'مستخدم',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 18,
+                    child: Text(
+                      initial,
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
                   ),
-                  Text(
-                    user?.email ?? '',
-                    style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  user?.displayName?.isNotEmpty == true
+                      ? user!.displayName!
+                      : 'مستخدم نيسابا',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (user?.providerData.any(
-                            (p) => p.providerId == 'google.com',
-                          ) ??
-                          false)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(Icons.g_mobiledata, color: Colors.red),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  user?.email ?? '',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Providers & UID Row
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (user?.providerData.any(
+                          (p) => p.providerId == 'google.com',
+                        ) ??
+                        false)
+                      _buildChip(
+                        icon: Icons.g_mobiledata_rounded,
+                        label: 'Google',
+                        color: Colors.redAccent,
+                      ),
+                    if (user?.providerData.any(
+                          (p) => p.providerId == 'password',
+                        ) ??
+                        false)
+                      _buildChip(
+                        icon: Icons.lock_rounded,
+                        label: 'كلمة مرور',
+                        color: NisabaTheme.success,
+                      ),
+                    if (user?.providerData.any(
+                          (p) => p.providerId == 'apple.com',
+                        ) ??
+                        false)
+                      _buildChip(
+                        icon: Icons.apple_rounded,
+                        label: 'Apple',
+                        color: isDark ? Colors.white : Colors.black,
+                      ),
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+                // Copy User ID Button
+                InkWell(
+                  onTap: () {
+                    if (user?.uid != null) {
+                      Clipboard.setData(ClipboardData(text: user!.uid));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('تم نسخ معرّف الحساب (UID) بنجاح ✅'),
+                          behavior: SnackBarBehavior.floating,
                         ),
-                      if (user?.providerData.any(
-                            (p) => p.providerId == 'password',
-                          ) ??
-                          false)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(
-                            Icons.lock,
-                            color: Colors.green,
-                            size: 18,
+                      );
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color:
+                          theme.colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.5,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.fingerprint_rounded,
+                          size: 14,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'معرف: ${user?.uid.substring(0, 10) ?? ''}...',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
-                      if (user?.providerData.any(
-                            (p) => p.providerId == 'apple.com',
-                          ) ??
-                          false)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(Icons.apple, size: 18),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.copy_rounded,
+                          size: 13,
+                          color: theme.colorScheme.outline,
                         ),
-                    ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Security & Auth Header
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'الأمان وتسجيل الدخول',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+
+          NisabaCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                _buildActionRow(
+                  context: context,
+                  icon: Icons.key_rounded,
+                  iconColor: const Color(0xFF6366F1),
+                  title: 'إدارة كلمة المرور',
+                  subtitle: 'تغيير أو إنشاء كلمة مرور للحساب',
+                  onTap: () => _handlePasswordReset(context),
+                  showDivider: true,
+                ),
+                _buildActionRow(
+                  context: context,
+                  icon: Icons.alternate_email_rounded,
+                  iconColor: const Color(0xFF10B981),
+                  title: 'تحديث البريد الإلكتروني',
+                  subtitle: user?.emailVerified == true
+                      ? 'البريد الإلكتروني مُتحقق منه'
+                      : 'البريد الإلكتروني غير مُتحقق',
+                  subtitleColor: user?.emailVerified == true
+                      ? NisabaTheme.success
+                      : const Color(0xFFFFB74D),
+                  trailingWidget: user?.emailVerified == false
+                      ? TextButton(
+                          onPressed: () =>
+                              _resendVerificationEmail(context, ref),
+                          child: const Text('إعادة الإرسال'),
+                        )
+                      : null,
+                  onTap: () => _updateEmail(context, ref),
+                  showDivider: false,
+                ),
+              ],
+            ),
+          ),
+
+          // Warning Card if unverified
+          if (user?.emailVerified == false) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7).withValues(alpha: isDark ? 0.15 : 0.8),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Color(0xFFF59E0B),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'تأكيد البريد الإلكتروني مطلوب',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: isDark ? Colors.white : const Color(0xFF92400E),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'يرجى النقر على الرابط المرسل لبريدك لتأمين الحساب',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: isDark
+                                ? Colors.white70
+                                : const Color(0xFFB45309),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _resendVerificationEmail(context, ref),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFF59E0B),
+                    ),
+                    child: const Text(
+                      'إرسال الآن',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 24),
+          ],
 
-          Text(
-            'الأمان',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: theme.textTheme.titleMedium?.color,
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.password),
-            title: const Text('إدارة كلمة المرور'),
-            subtitle: const Text('تغيير أو إنشاء كلمة مرور'),
-            onTap: () => _handlePasswordReset(context),
-          ),
-          ListTile(
-            leading: const Icon(Icons.email_outlined),
-            title: const Text('تحديث البريد الإلكتروني'),
-            subtitle: Text(
-              user?.emailVerified == true
-                  ? 'البريد الإلكتروني مُتحقق منه'
-                  : 'البريد الإلكتروني غير مُتحقق',
-              style: TextStyle(
-                fontSize: 12,
-                color: user?.emailVerified == true
-                    ? theme.colorScheme.secondary
-                    : const Color(0xFFFFB74D),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            trailing: user?.emailVerified == false
-                ? TextButton(
-                    onPressed: () => _resendVerificationEmail(context, ref),
-                    child: const Text('إعادة الإرسال'),
-                  )
-                : null,
-            onTap: () => _updateEmail(context, ref),
-          ),
-          if (user?.emailVerified == false)
-            Card(
-              margin: const EdgeInsets.only(top: 8),
-              color: theme.colorScheme.errorContainer.withValues(alpha: 0.55),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: Color(0xFFFFB74D)),
-              ),
-              child: ListTile(
-                leading: const Icon(
-                  Icons.warning_amber,
-                  color: Color(0xFFFFB74D),
-                ),
-                title: const Text(
-                  'تحقق من بريدك الإلكتروني',
-                  style: TextStyle(fontSize: 13),
-                ),
-                subtitle: const Text(
-                  'يرجى التحقق من بريدك الإلكتروني لتفعيل جميع الميزات',
-                  style: TextStyle(fontSize: 12),
-                ),
-                trailing: TextButton(
-                  onPressed: () => _resendVerificationEmail(context, ref),
-                  child: const Text('إعادة الإرسال'),
-                ),
-              ),
-            ),
+          const SizedBox(height: 28),
 
-          const SizedBox(height: 24),
-          Text(
-            'المنطقة الخطرة',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: theme.colorScheme.error,
+          // Danger Zone
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.error,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'المنطقة الخطرة',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.error,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
             ),
           ),
-          ListTile(
-            leading: Icon(Icons.delete_forever, color: theme.colorScheme.error),
-            title: Text(
-              'حذف الحساب',
-              style: TextStyle(color: theme.colorScheme.error),
+          const SizedBox(height: 4),
+
+          Container(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer.withValues(
+                alpha: isDark ? 0.12 : 0.4,
+              ),
+              borderRadius: BorderRadius.circular(NisabaTheme.radiusL),
+              border: Border.all(
+                color: theme.colorScheme.error.withValues(alpha: 0.3),
+              ),
             ),
-            onTap: () => _showDeleteConfirmDialog(context, ref),
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(NisabaTheme.radiusL),
+              child: InkWell(
+                onTap: () => _showDeleteConfirmDialog(context, ref),
+                borderRadius: BorderRadius.circular(NisabaTheme.radiusL),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color:
+                              theme.colorScheme.error.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.delete_forever_rounded,
+                          color: theme.colorScheme.error,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'حذف الحساب نهائياً',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: theme.colorScheme.error,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'حذف سجل المحادثات والمفاتيح المشفرة',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.error.withValues(
+                                  alpha: 0.8,
+                                ),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        isRtl
+                            ? Icons.chevron_left_rounded
+                            : Icons.chevron_right_rounded,
+                        size: 20,
+                        color: theme.colorScheme.error,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionRow({
+    required BuildContext context,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    Color? subtitleColor,
+    Widget? trailingWidget,
+    required VoidCallback onTap,
+    required bool showDivider,
+  }) {
+    final theme = Theme.of(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+
+    return Column(
+      children: [
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(NisabaTheme.radiusL),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: iconColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, size: 22, color: iconColor),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: subtitleColor ??
+                              theme.colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                          fontWeight: subtitleColor != null
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (trailingWidget != null)
+                  trailingWidget
+                else
+                  Icon(
+                    isRtl
+                        ? Icons.chevron_left_rounded
+                        : Icons.chevron_right_rounded,
+                    size: 20,
+                    color: theme.colorScheme.outline.withValues(alpha: 0.7),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (showDivider)
+          Divider(
+            height: 1,
+            indent: 68,
+            endIndent: 16,
+            color: theme.dividerColor.withValues(alpha: 0.5),
+          ),
+      ],
     );
   }
 
@@ -174,12 +530,10 @@ class AccountSettingsScreen extends ConsumerWidget {
     final user = FirebaseAuth.instance.currentUser;
     if (user?.email == null) return;
 
-    // Check if user is signed in with password
     final isPasswordProvider = user!.providerData.any(
       (p) => p.providerId == 'password',
     );
     if (!isPasswordProvider) {
-      // Suggest adding a password
       final addPassword = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -207,7 +561,6 @@ class AccountSettingsScreen extends ConsumerWidget {
     }
 
     try {
-      // Show loading
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -217,7 +570,7 @@ class AccountSettingsScreen extends ConsumerWidget {
       await FirebaseAuth.instance.sendPasswordResetEmail(email: user.email!);
 
       if (context.mounted) {
-        Navigator.pop(context); // Close loading
+        Navigator.pop(context);
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -236,7 +589,7 @@ class AccountSettingsScreen extends ConsumerWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        Navigator.pop(context); // Close loading if open (might need check)
+        Navigator.pop(context);
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -411,7 +764,6 @@ class AccountSettingsScreen extends ConsumerWidget {
     );
 
     if (confirmed != null && confirmed.isNotEmpty) {
-      // Validate email format
       if (!confirmed.contains('@') || !confirmed.contains('.')) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -420,6 +772,8 @@ class AccountSettingsScreen extends ConsumerWidget {
         }
         return;
       }
+
+      if (!context.mounted) return;
 
       try {
         showDialog(
@@ -482,7 +836,7 @@ class AccountSettingsScreen extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                'تحذير: هذا الإجراء لا يمكن التراجع عنه! سيتم حذف كل بياناتك.\n\nللإستمرار، أدخل كلمة المرور:',
+                'تحذير: هذا الإجراء لا يمكن التراجع عنه! سيتم حذف كل بياناتك ومفاتيح التشفير.\n\nللإستمرار، أدخل كلمة المرور:',
               ),
               const SizedBox(height: 16),
               TextField(
@@ -506,25 +860,24 @@ class AccountSettingsScreen extends ConsumerWidget {
               child: const Text('إلغاء'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+              ),
               onPressed: loading
                   ? null
                   : () async {
                       setState(() => loading = true);
                       try {
-                        // 1. Re-auth
                         await ref
                             .read(authServiceProvider)
                             .reauthenticateUser(passController.text);
-                        // 2. Delete
                         await ref.read(authServiceProvider).deleteAccount();
-                        // 3. Navigate
                         if (context.mounted) {
-                          Navigator.pop(ctx); // Dialog
+                          Navigator.pop(ctx);
                           Navigator.of(context).pushNamedAndRemoveUntil(
                             '/login',
                             (route) => false,
-                          ); // Or AuthWrapper handles it
+                          );
                         }
                       } catch (e) {
                         if (context.mounted) {

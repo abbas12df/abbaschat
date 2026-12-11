@@ -43,3 +43,29 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Security: Signing keys, keystores, and service accounts must never be committed
+/android/key.properties
+*.jks
+*.keystore
+*firebase-adminsdk*.json
+.env
+.env.*
+
+# Added before GitHub archive push (regenerated automatically)
+build/
+**/build/
+.dart_tool/
+**/.dart_tool/
+**/ephemeral/
+node_modules/
+**/node_modules/
+.gradle/
+**/.gradle/
+.wwebjs_auth/
+.wwebjs_cache/
+venv/
+.venv/
+*.apk
+*.aab
+*.pdb

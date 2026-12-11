@@ -9,6 +9,7 @@ class Message {
   final String? fileUrl; // For generic files
   final String? fileName; // User friendly file name
   final int? fileSize; // Total size in bytes
+  final int? audioDuration; // Duration in seconds for voice/audio messages
   final double? transferProgress; // 0.0 to 1.0
   final String? fileId; // ID for chunked transfers
   final DateTime timestamp;
@@ -31,6 +32,7 @@ class Message {
     this.fileUrl,
     this.fileName,
     this.fileSize,
+    this.audioDuration,
     this.transferProgress,
     this.fileId,
     required this.timestamp,
@@ -57,6 +59,7 @@ class Message {
       'fileUrl': fileUrl,
       'fileName': fileName,
       'fileSize': fileSize,
+      'audioDuration': audioDuration,
       'transferProgress': transferProgress,
       'fileId': fileId,
       'timestamp': Timestamp.fromDate(timestamp),
@@ -96,30 +99,35 @@ class Message {
       });
     }
 
-    // DEBUG: Log imageUrl for images
-    final imageUrlValue = map['imageUrl'];
-    if (map['type'] == 'image') {
-      print(
-        'DEBUG: Message.fromMap - id=$id, type=image, imageUrl=$imageUrlValue',
-      );
-    }
+    final msgType = map['type']?.toString() ?? 'text';
+    final imageUrlValue =
+        map['imageUrl']?.toString() ??
+        (msgType == 'image' ? map['fileUrl']?.toString() : null);
+    final audioUrlValue =
+        map['audioUrl']?.toString() ??
+        ((msgType == 'audio' || msgType == 'voice')
+            ? map['fileUrl']?.toString()
+            : null);
 
     return Message(
       id: id,
       senderId: map['senderId'] ?? '',
       text: map['text'] ?? '',
       imageUrl: imageUrlValue,
-      audioUrl: map['audioUrl'],
+      audioUrl: audioUrlValue,
       fileUrl: map['fileUrl'],
       fileName: map['fileName'],
       fileSize: map['fileSize'],
+      audioDuration: (map['audioDuration'] is num)
+          ? (map['audioDuration'] as num).toInt()
+          : null,
       transferProgress: (map['transferProgress'] is num)
           ? (map['transferProgress'] as num).toDouble()
           : null,
       fileId: map['fileId'],
       timestamp: timestamp,
       isRead: map['isRead'] ?? false,
-      type: map['type'] ?? 'text',
+      type: msgType,
       replyToId: map['replyToId'],
       replySnapshot: map['replySnapshot'] != null
           ? Map<String, dynamic>.from(map['replySnapshot'])

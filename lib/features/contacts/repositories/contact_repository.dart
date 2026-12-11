@@ -3,8 +3,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:rxdart/rxdart.dart';
+import '../../../core/local/local_storage_service.dart';
+import '../../../core/security/secure_storage_service.dart';
 import '../../chat/models/user_model.dart';
-// Removed unused local_storage_service import
 
 final contactRepositoryProvider = Provider((ref) => ContactRepository(ref));
 
@@ -28,7 +29,11 @@ class ContactRepository {
     if (uid == null) throw Exception('No user');
     final boxName = 'contacts_meta_$uid';
     if (!Hive.isBoxOpen(boxName)) {
-      return await Hive.openBox(boxName);
+      final key = await SecureStorageService().getHiveEncryptionKey();
+      return await LocalStorageService.openEncryptedBoxWithMigration(
+        boxName,
+        key,
+      );
     }
     return Hive.box(boxName);
   }

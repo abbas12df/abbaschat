@@ -5,6 +5,9 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+// Fix for unresolved external symbol _Avx2WmemEnabled in Windows SDK / Firebase C++ SDK
+extern "C" int _Avx2WmemEnabled = 0;
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a

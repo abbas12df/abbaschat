@@ -54,9 +54,10 @@ class AvatarWithPresence extends StatelessWidget {
                     ? theme.colorScheme.secondaryContainer
                     : theme.colorScheme.primaryContainer),
             backgroundImage: _getBackgroundImage(),
-            child: _getBackgroundImage() == null
-                ? _buildFallback(context)
+            onBackgroundImageError: _getBackgroundImage() != null
+                ? (exception, stackTrace) {}
                 : null,
+            child: _buildFallback(context),
           ),
         ),
         if (isOnline && !isGroup)

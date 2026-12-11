@@ -35,267 +35,366 @@ final syncStatusProvider = StreamProvider.autoDispose<SyncStatus>((ref) {
 });
 
 class _SyncTopIndicator extends StatelessWidget {
-  const _SyncTopIndicator();
+  final SyncProgressInfo info;
+
+  const _SyncTopIndicator({required this.info});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isCompleted = info.status == SyncStatus.completed;
+    final isError = info.status == SyncStatus.error;
+
+    final Color accentColor = isError
+        ? theme.colorScheme.error
+        : (isCompleted
+              ? const Color(0xFF10B981)
+              : theme.colorScheme.primary);
+
+    final String label = info.message.isNotEmpty
+        ? info.message
+        : (isCompleted
+              ? 'المحادثة محدّثة بالكامل ✓'
+              : (isError
+                    ? 'تعذر إكمال المزامنة'
+                    : 'جاري الاتصال بالطرف الآخر ومطابقة السجل المشفر...'));
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            Theme.of(context).colorScheme.primaryContainer.withOpacity(0.3),
-            Theme.of(context).colorScheme.secondaryContainer.withOpacity(0.2),
+            accentColor.withValues(alpha: 0.14),
+            accentColor.withValues(alpha: 0.06),
           ],
         ),
         border: Border(
           bottom: BorderSide(
-            color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
+            color: accentColor.withValues(alpha: 0.25),
           ),
         ),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
-        children:
-            [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'جاري طلب المزامنة...',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                ]
-                .animate(onPlay: (c) => c.repeat(reverse: true))
-                .fadeIn(duration: 600.ms)
-                .shimmer(delay: 1000.ms, duration: 1500.ms),
+        children: [
+          if (isCompleted)
+            Icon(
+              Icons.verified_rounded,
+              size: 18,
+              color: accentColor,
+            ).animate().scale(duration: 300.ms, curve: Curves.elasticOut)
+          else if (isError)
+            Icon(
+              Icons.error_outline_rounded,
+              size: 18,
+              color: accentColor,
+            )
+          else
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: accentColor,
+              ),
+            ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: accentColor,
+              ),
+            ),
+          ),
+        ],
       ),
     ).animate().slideY(
       begin: -1,
       end: 0,
-      duration: 400.ms,
-      curve: Curves.easeOutBack,
+      duration: 350.ms,
+      curve: Curves.easeOutCubic,
     );
   }
 }
 
 class _SyncLoadingOverlay extends StatelessWidget {
-  final SyncStatus status;
+  final SyncProgressInfo info;
 
-  const _SyncLoadingOverlay({required this.status});
+  const _SyncLoadingOverlay({required this.info});
 
   String get _title {
-    switch (status) {
+    switch (info.status) {
       case SyncStatus.downloading:
-        return 'جاري تحميل البيانات...';
+        return 'جاري استلام الحزم المشفرة';
       case SyncStatus.restoring:
-        return 'جاري استعادة الوسائط...';
+        return 'جاري استعادة المحادثة والوسائط';
       default:
-        return 'جاري المزامنة...';
+        return 'مزامنة مشفرة P2P';
     }
   }
 
   String get _subtitle {
-    switch (status) {
+    if (info.message.isNotEmpty) return info.message;
+    switch (info.status) {
       case SyncStatus.downloading:
-        return 'تحميل الرسائل والصور والصوتيات';
+        return 'فك تشفير وتحميل الصور والصوتيات والرسائل بأمان';
       case SyncStatus.restoring:
-        return 'استعادة الصور والصوتيات، يرجى الانتظار';
+        return 'إعادة بناء الملفات والتحقق من التواقيع الرقمية';
       default:
-        return 'يرجى الانتظار';
+        return 'يرجى الانتظار لحظات...';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasProgress = info.total > 0;
+    final targetProgress = hasProgress ? info.progress : 0.0;
+
     return Positioned.fill(
-      child:
-          Container(
-                color: Theme.of(context).colorScheme.scrim.withOpacity(0.7),
-                alignment: Alignment.center,
-                child: Material(
-                  color: Colors.transparent,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 280),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 32,
-                          vertical: 32,
+      child: Container(
+            color: theme.colorScheme.scrim.withValues(alpha: 0.65),
+            alignment: Alignment.center,
+            child: Material(
+              color: Colors.transparent,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(28),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 310),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 28,
+                      vertical: 28,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          theme.colorScheme.surface.withValues(alpha: 0.96),
+                          theme.colorScheme.surfaceContainerHighest.withValues(
+                            alpha: 0.92,
+                          ),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: theme.colorScheme.primary.withValues(
+                          alpha: 0.28,
                         ),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              Theme.of(
-                                context,
-                              ).colorScheme.surface.withOpacity(0.95),
-                              Theme.of(
-                                context,
-                              ).colorScheme.surface.withOpacity(0.9),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: theme.colorScheme.shadow.withValues(
+                            alpha: 0.28,
+                          ),
+                          blurRadius: 28,
+                          offset: const Offset(0, 12),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Animated Orbital Indicator
+                        SizedBox(
+                          width: 72,
+                          height: 72,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                    width: 72,
+                                    height: 72,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: theme.colorScheme.primary
+                                          .withValues(alpha: 0.08),
+                                    ),
+                                  )
+                                  .animate(
+                                    onPlay: (c) => c.repeat(reverse: true),
+                                  )
+                                  .scaleXY(
+                                    begin: 0.92,
+                                    end: 1.08,
+                                    duration: 900.ms,
+                                  ),
+                              SizedBox(
+                                width: 58,
+                                height: 58,
+                                child: TweenAnimationBuilder<double>(
+                                  tween: Tween<double>(
+                                    begin: 0,
+                                    end: targetProgress,
+                                  ),
+                                  duration: const Duration(milliseconds: 300),
+                                  builder: (context, val, _) {
+                                    return CircularProgressIndicator(
+                                      value: hasProgress && val > 0
+                                          ? val
+                                          : null,
+                                      strokeWidth: 4,
+                                      backgroundColor: theme
+                                          .colorScheme
+                                          .primary
+                                          .withValues(alpha: 0.16),
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        theme.colorScheme.primary,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                              Icon(
+                                    info.status == SyncStatus.restoring
+                                        ? Icons.collections_bookmark_rounded
+                                        : Icons.cloud_sync_rounded,
+                                    color: theme.colorScheme.primary,
+                                    size: 26,
+                                  )
+                                  .animate(
+                                    onPlay: (c) => c.repeat(reverse: true),
+                                  )
+                                  .scaleXY(
+                                    begin: 0.9,
+                                    end: 1.1,
+                                    duration: 700.ms,
+                                  ),
                             ],
                           ),
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.outline.withOpacity(0.3),
-                            width: 1.5,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.shadow.withOpacity(0.3),
-                              blurRadius: 20,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // Animated Loading Indicator
-                            SizedBox(
-                                  width: 56,
-                                  height: 56,
-                                  child: Stack(
-                                    alignment: Alignment.center,
+                        const SizedBox(height: 20),
+                        Text(
+                          _title,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurface,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          child: Text(
+                            _subtitle,
+                            key: ValueKey(_subtitle),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              fontSize: 12.5,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                        if (hasProgress) ...[
+                          const SizedBox(height: 16),
+                          TweenAnimationBuilder<double>(
+                            tween: Tween<double>(
+                              begin: 0,
+                              end: targetProgress,
+                            ),
+                            duration: const Duration(milliseconds: 280),
+                            builder: (context, val, _) {
+                              return Column(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: LinearProgressIndicator(
+                                      value: val,
+                                      minHeight: 6,
+                                      backgroundColor: theme
+                                          .colorScheme
+                                          .primaryContainer
+                                          .withValues(alpha: 0.4),
+                                      color: theme.colorScheme.primary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      // Outer rotating ring
-                                      SizedBox(
-                                        width: 56,
-                                        height: 56,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 3,
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                                theme.colorScheme.primary
-                                                    .withOpacity(0.3),
-                                              ),
+                                      Text(
+                                        '${info.current} من ${info.total} عنصر',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: theme
+                                              .colorScheme
+                                              .onSurfaceVariant,
                                         ),
                                       ),
-                                      // Main progress indicator
-                                      SizedBox(
-                                        width: 48,
-                                        height: 48,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 4,
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                                Theme.of(
-                                                  context,
-                                                ).colorScheme.primary,
-                                              ),
+                                      Text(
+                                        '${(val * 100).toInt()}%',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: theme.colorScheme.primary,
                                         ),
-                                      ),
-                                      // Center icon
-                                      Icon(
-                                        status == SyncStatus.restoring
-                                            ? Icons.image
-                                            : Icons.cloud_download,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                        size: 20,
                                       ),
                                     ],
                                   ),
-                                )
-                                .animate(onPlay: (c) => c.repeat())
-                                .rotate(duration: 2000.ms, curve: Curves.linear)
-                                .then()
-                                .shimmer(delay: 300.ms, duration: 1500.ms),
-                            const SizedBox(height: 24),
-                            // Title
-                            Text(
-                                  _title,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurface,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                    letterSpacing: 0.5,
-                                  ),
-                                )
-                                .animate()
-                                .fadeIn(duration: 400.ms, delay: 100.ms)
-                                .slideY(begin: -0.2, end: 0, duration: 400.ms),
-                            const SizedBox(height: 8),
-                            // Subtitle
-                            Text(
-                                  _subtitle,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurface.withOpacity(0.8),
-                                    fontSize: 13,
-                                    height: 1.4,
-                                  ),
-                                )
-                                .animate()
-                                .fadeIn(duration: 400.ms, delay: 200.ms)
-                                .slideY(begin: -0.2, end: 0, duration: 400.ms),
-                            const SizedBox(height: 4),
-                            // Progress dots
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: List.generate(3, (index) {
-                                return Container(
-                                      width: 6,
-                                      height: 6,
-                                      margin: const EdgeInsets.symmetric(
-                                        horizontal: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface
-                                            .withOpacity(0.6),
-                                        shape: BoxShape.circle,
-                                      ),
-                                    )
-                                    .animate(
-                                      onPlay: (controller) =>
-                                          controller.repeat(),
-                                    )
-                                    .fadeIn(
-                                      delay: (index * 200).ms,
-                                      duration: 600.ms,
-                                    )
-                                    .then()
-                                    .fadeOut(duration: 600.ms);
-                              }),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.08,
                             ),
-                          ],
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.verified_user_outlined,
+                                size: 13,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'استعادة مشفرة مع احترام المحذوفات المحلية',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
-              )
-              .animate()
-              .fadeIn(duration: 300.ms)
-              .scale(
-                begin: const Offset(0.9, 0.9),
-                duration: 300.ms,
-                curve: Curves.easeOutBack,
               ),
+            ),
+          )
+          .animate()
+          .fadeIn(duration: 250.ms)
+          .scale(
+            begin: const Offset(0.92, 0.92),
+            duration: 280.ms,
+            curve: Curves.easeOutBack,
+          ),
     );
   }
 }
@@ -400,15 +499,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _checkSyncAvailability() async {
     if (widget.isGroup) return; // Sync only for P2P
-    try {
-      final canSync = await ref
-          .read(chatRepositoryProvider)
-          .hasRemoteChatHistory(widget.otherUserId);
-      if (mounted) {
-        setState(() => _canPullToSync = canSync);
-      }
-    } catch (e) {
-      // Ignore errors
+    if (mounted) {
+      setState(() => _canPullToSync = true);
     }
   }
 
@@ -540,100 +632,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final picker = ImagePicker();
     final file = await picker.pickImage(
       source: ImageSource.gallery,
-      imageQuality: 70,
+      imageQuality: 72,
     );
-    if (!mounted) return;
-    if (file != null && _roomId != null) {
-      // Show sending animation
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    Theme.of(context).colorScheme.onPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Text('جاري إرسال الصورة...'),
-            ],
-          ),
-          backgroundColor: Theme.of(context).colorScheme.primary,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-
-      // Ensure room exists locally
-      if (!widget.isGroup) {
-        await ref
-            .read(chatRepositoryProvider)
-            .createOrGetChatRoom(widget.otherUserId, persist: true);
-      }
-      await ref
-          .read(chatRepositoryProvider)
-          .sendImageMessage(
-            _roomId!,
-            File(file.path),
-            replyToId: _replyToMessageId,
-            replySnapshot: _replyMessage != null
-                ? {
-                    'senderId': _replyMessage!.senderId,
-                    'text': _replyMessage!.text,
-                    'type': _replyMessage!.type,
-                    'timestamp':
-                        _replyMessage!.timestamp.millisecondsSinceEpoch,
-                  }
-                : null,
-          );
-      if (mounted) {
-        _cancelReply(); // Reset reply after sending
-
-        // Success feedback
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                Icon(
-                  Icons.check_circle,
-                  color: Theme.of(context).colorScheme.onPrimary,
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                const Text('تم إرسال الصورة بنجاح'),
-              ],
-            ),
-            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-            duration: const Duration(seconds: 1),
-          ),
-        );
-      }
-    }
+    if (!mounted || file == null) return;
+    await _sendImageFile(File(file.path));
   }
 
-  Future<void> _pickAndSendFile() async {
+  Future<void> _pickAndSendFile({FileType fileType = FileType.any}) async {
     try {
-      final result = await FilePicker.platform.pickFiles();
+      final result = await FilePicker.platform.pickFiles(type: fileType);
       if (result != null &&
           result.files.single.path != null &&
           _roomId != null) {
         final file = File(result.files.single.path!);
         final fileName = result.files.single.name;
 
-        // Show sending animation
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -650,19 +663,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   ),
                 ),
                 const SizedBox(width: 12),
-                Text('جاري إرسال ملف: $fileName...'),
+                Expanded(
+                  child: Text(
+                    'جاري تشفير وإرسال: $fileName...',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             backgroundColor: Theme.of(context).colorScheme.primary,
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
             ),
             duration: const Duration(seconds: 2),
           ),
         );
 
-        // Ensure room exists locally
         if (!widget.isGroup) {
           await ref
               .read(chatRepositoryProvider)
@@ -693,7 +710,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
     } catch (e) {
-      print('File picking failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -703,89 +719,150 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _showAttachmentMenu() {
+    final theme = Theme.of(context);
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          border: Border.all(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 40,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 24),
-              decoration: BoxDecoration(
-                color: Colors.grey.withOpacity(0.3),
-                borderRadius: BorderRadius.circular(2),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 18),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.onSurfaceVariant.withValues(
+                    alpha: 0.3,
+                  ),
+                  borderRadius: BorderRadius.circular(4),
+                ),
               ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _buildAttachmentOption(
-                  icon: Icons.image_rounded,
-                  label: 'صورة',
-                  color: Colors.purple,
-                  onTap: () {
-                    Navigator.pop(context);
-                    _pickAndSendImage();
-                  },
+              Text(
+                'إرفاق محتوى مشفر',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
                 ),
-                _buildAttachmentOption(
-                  icon: Icons.camera_alt_rounded,
-                  label: 'كاميرا',
-                  color: Colors.pink,
-                  onTap: () async {
-                    Navigator.pop(context);
-                    final picker = ImagePicker();
-                    final file = await picker.pickImage(
-                      source: ImageSource.camera,
-                      imageQuality: 70,
-                    );
-                    if (file != null && _roomId != null) {
-                      // Copy _pickAndSendImage logic here or duplicate slightly
-                      // Ideally reuse logic but direct calling _pickAndSendImage uses gallery default
-                      // Quick fix: copy paste logic or modify _pickAndSendImage to accept source.
-                      // For now, assume user picks gallery from main button, so camera is specific
-                      // Let's just call _pickAndSendImage() but I need to modify it to accept optional source.
-                      // Or just duplicate for speed:
-                      await _sendImageFile(File(file.path));
-                    }
-                  },
-                ),
-                _buildAttachmentOption(
-                  icon: Icons.insert_drive_file_rounded,
-                  label: 'ملف',
-                  color: Colors.blue,
-                  onTap: () {
-                    Navigator.pop(context);
-                    _pickAndSendFile();
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-          ],
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _buildAttachmentOption(
+                    icon: Icons.photo_library_outlined,
+                    label: 'المعرض',
+                    color: const Color(0xFF6366F1),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _pickAndSendImage();
+                    },
+                  ),
+                  _buildAttachmentOption(
+                    icon: Icons.camera_alt_outlined,
+                    label: 'الكاميرا',
+                    color: const Color(0xFFEC4899),
+                    onTap: () async {
+                      Navigator.pop(context);
+                      final picker = ImagePicker();
+                      final file = await picker.pickImage(
+                        source: ImageSource.camera,
+                        imageQuality: 72,
+                      );
+                      if (file != null) {
+                        await _sendImageFile(File(file.path));
+                      }
+                    },
+                  ),
+                  _buildAttachmentOption(
+                    icon: Icons.insert_drive_file_outlined,
+                    label: 'مستند',
+                    color: const Color(0xFF0EA5E9),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _pickAndSendFile(fileType: FileType.any);
+                    },
+                  ),
+                  _buildAttachmentOption(
+                    icon: Icons.headphones_outlined,
+                    label: 'ملف صوتي',
+                    color: const Color(0xFF10B981),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _pickAndSendFile(fileType: FileType.audio);
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  // Helper for camera callback
   Future<void> _sendImageFile(File file) async {
-    if (!mounted) return;
-    // ... same logic as _pickAndSendImage part 2 ...
-    // To allow this I need to refactor _pickAndSendImage to separate picking from sending
-    // But for now I will skip Camera implementation detail to keep it simple or rely on ImagePicker default?
-    // Wait, _pickAndSendImage uses ImageSource.gallery hardcoded.
-    // I'll skip Camera button for now or implement full refactor.
-    // User asked for "Varied files", so Image and File is minimum.
-    // I'll leave Camera out of simple restore task to minimize code duplication risk.
+    if (!mounted || _roomId == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  Theme.of(context).colorScheme.onPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Text('جاري تشفير وإرسال الصورة...'),
+          ],
+        ),
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+
+    if (!widget.isGroup) {
+      await ref
+          .read(chatRepositoryProvider)
+          .createOrGetChatRoom(widget.otherUserId, persist: true);
+    }
+
+    await ref
+        .read(chatRepositoryProvider)
+        .sendImageMessage(
+          _roomId!,
+          file,
+          replyToId: _replyToMessageId,
+          replySnapshot: _replyMessage != null
+              ? {
+                  'senderId': _replyMessage!.senderId,
+                  'text': _replyMessage!.text,
+                  'type': _replyMessage!.type,
+                  'timestamp': _replyMessage!.timestamp.millisecondsSinceEpoch,
+                }
+              : null,
+        );
+
+    if (mounted) {
+      _cancelReply();
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
   }
 
   Widget _buildAttachmentOption({
@@ -794,21 +871,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     required Color color,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    final theme = Theme.of(context);
+    return InkWell(
       onTap: onTap,
-      child: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              shape: BoxShape.circle,
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: color.withValues(alpha: 0.25)),
+              ),
+              child: Icon(icon, color: color, size: 25),
             ),
-            child: Icon(icon, color: color, size: 28),
-          ),
-          const SizedBox(height: 8),
-          Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1083,10 +1173,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   // Sync Indicator
                   Consumer(
                     builder: (context, ref, _) {
-                      final status = ref.watch(syncStatusProvider).value;
-                      if (status == SyncStatus.requesting ||
-                          status == SyncStatus.downloading) {
-                        return const _SyncTopIndicator();
+                      final progressInfo =
+                          ref.watch(syncProgressProvider).value ??
+                          SyncProgressInfo(
+                            status:
+                                ref.watch(syncStatusProvider).value ??
+                                SyncStatus.idle,
+                          );
+                      if (progressInfo.status == SyncStatus.requesting ||
+                          progressInfo.status == SyncStatus.completed ||
+                          progressInfo.status == SyncStatus.error) {
+                        return _SyncTopIndicator(info: progressInfo);
                       }
                       return const SizedBox.shrink();
                     },
@@ -1094,10 +1191,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   Expanded(
                     child: chatStream.when(
                       data: (messages) {
-                        if (messages.isEmpty) {
-                          // Placeholder
-                        }
-
                         // Apply Search Filter
                         final displayMessages = _searchQuery.isEmpty
                             ? messages
@@ -1115,7 +1208,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             try {
                               await ref
                                   .read(chatRepositoryProvider)
-                                  .requestHistorySync(widget.otherUserId);
+                                  .requestHistorySync(
+                                    widget.otherUserId,
+                                    force: true,
+                                  );
                             } catch (e) {
                               // Silent fail
                             }
@@ -1129,37 +1225,75 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       child: Container(
                                         height: constraints.maxHeight,
                                         alignment: Alignment.center,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 32,
+                                        ),
                                         child: Column(
                                           mainAxisAlignment:
                                               MainAxisAlignment.center,
                                           children: [
-                                            Text(
-                                              'لا توجد رسائل 📭',
-                                              style: TextStyle(
-                                                fontSize: 18,
+                                            Container(
+                                              padding: const EdgeInsets.all(20),
+                                              decoration: BoxDecoration(
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .primaryContainer
+                                                    .withValues(alpha: 0.35),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: Icon(
+                                                Icons.forum_outlined,
+                                                size: 40,
                                                 color: Theme.of(
                                                   context,
-                                                ).colorScheme.onSurfaceVariant,
+                                                ).colorScheme.primary,
                                               ),
                                             ),
-                                            if (!widget.isGroup &&
-                                                _canPullToSync) ...[
-                                              const SizedBox(height: 12),
-                                              Icon(
-                                                Icons.download,
-                                                size: 32,
+                                            const SizedBox(height: 16),
+                                            Text(
+                                              'لا توجد رسائل على هذا الجهاز',
+                                              style: TextStyle(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.bold,
                                                 color: Theme.of(
                                                   context,
-                                                ).colorScheme.onSurfaceVariant,
+                                                ).colorScheme.onSurface,
                                               ),
+                                            ),
+                                            if (!widget.isGroup) ...[
                                               const SizedBox(height: 8),
                                               Text(
-                                                'اسحب للأسفل لطلب المزامنة 📥',
+                                                'يمكنك استعادة الرسائل والوسائط المشفرة غير المحذوفة من الطرف الآخر في حال كان متصلاً.',
+                                                textAlign: TextAlign.center,
                                                 style: TextStyle(
-                                                  fontSize: 14,
+                                                  fontSize: 13,
+                                                  height: 1.4,
                                                   color: Theme.of(context)
                                                       .colorScheme
                                                       .onSurfaceVariant,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 18),
+                                              FilledButton.tonalIcon(
+                                                onPressed: () {
+                                                  ref
+                                                      .read(
+                                                        chatRepositoryProvider,
+                                                      )
+                                                      .requestHistorySync(
+                                                        widget.otherUserId,
+                                                        force: true,
+                                                      );
+                                                },
+                                                icon: const Icon(
+                                                  Icons.cloud_sync_rounded,
+                                                  size: 20,
+                                                ),
+                                                label: const Text(
+                                                  'مزامنة واستعادة الرسائل',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
                                                 ),
                                               ),
                                             ],
@@ -1245,6 +1379,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               left: leftInset,
               bottom: 80, // Above input area
               child: FloatingActionButton(
+                heroTag: 'chat_scroll_down_fab',
                 mini: true,
                 backgroundColor: Theme.of(context).colorScheme.primary,
                 child: Icon(
@@ -1264,12 +1399,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           // Sync Loading Overlay (Centered) - Shows during downloading/restoring
           Consumer(
             builder: (context, ref, _) {
-              final status = ref.watch(syncStatusProvider).value;
-              // Show overlay for downloading (receiving data) and restoring (processing media)
-              if (status != null &&
-                  (status == SyncStatus.downloading ||
-                      status == SyncStatus.restoring)) {
-                return _SyncLoadingOverlay(status: status);
+              final progressInfo =
+                  ref.watch(syncProgressProvider).value ??
+                  SyncProgressInfo(
+                    status:
+                        ref.watch(syncStatusProvider).value ?? SyncStatus.idle,
+                  );
+              if (progressInfo.status == SyncStatus.downloading ||
+                  progressInfo.status == SyncStatus.restoring) {
+                return _SyncLoadingOverlay(info: progressInfo);
               }
               return const SizedBox.shrink();
             },
@@ -1363,10 +1501,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   PreferredSizeWidget _buildAppBar() {
+    final theme = Theme.of(context);
     if (_isSearching) {
       return AppBar(
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+          icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () {
             setState(() {
               _isSearching = false;
@@ -1376,25 +1515,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           },
         ),
         title: Container(
-          height: 40,
+          height: 42,
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(20),
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
           ),
           child: TextField(
             controller: _searchController,
             autofocus: true,
             decoration: InputDecoration(
-              hintText: 'بحث في المحادثة...',
+              hintText: 'ابحث في الرسائل...',
               border: InputBorder.none,
               prefixIcon: Icon(
-                Icons.search,
-                size: 20,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                Icons.search_rounded,
+                size: 19,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
-              contentPadding: const EdgeInsets.symmetric(vertical: 8),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () {
+                        setState(() {
+                          _searchQuery = '';
+                          _searchController.clear();
+                        });
+                      },
+                    )
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(vertical: 9),
             ),
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+            style: TextStyle(
+              color: theme.colorScheme.onSurface,
+              fontSize: 14.5,
+            ),
             onChanged: (val) {
               setState(() {
                 _searchQuery = val.trim();
@@ -1408,32 +1564,54 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return AppBar(
       titleSpacing: 0,
       elevation: 0,
-      scrolledUnderElevation: 1,
+      scrolledUnderElevation: 0.5,
       actions: [
-        // مؤشر تدوير المفاتيح
         if (_isRotatingKeys)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child:
-                Icon(
-                      Icons.lock_reset,
-                      color: Theme.of(context).colorScheme.primary,
-                    )
-                    .animate(onPlay: (c) => c.repeat(reverse: true))
-                    .fadeIn(duration: 200.ms)
-                    .scaleXY(begin: 0.8, end: 1.2, duration: 500.ms)
-                    .tint(
-                      color: Theme.of(context).colorScheme.inversePrimary,
-                      duration: 500.ms,
-                    )
-                    .then()
-                    .tint(
-                      color: Theme.of(context).colorScheme.primary,
-                      duration: 500.ms,
-                    ),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Icon(
+              Icons.enhanced_encryption_outlined,
+              size: 19,
+              color: theme.colorScheme.primary,
+            ).animate(onPlay: (c) => c.repeat(reverse: true)).fadeIn(
+                  duration: 300.ms,
+                ),
+          ),
+        if (!widget.isGroup)
+          Consumer(
+            builder: (context, ref, _) {
+              final status =
+                  ref.watch(syncProgressProvider).value?.status ??
+                  ref.watch(syncStatusProvider).value ??
+                  SyncStatus.idle;
+              final isSyncing =
+                  status == SyncStatus.requesting ||
+                  status == SyncStatus.downloading ||
+                  status == SyncStatus.restoring;
+              return IconButton(
+                tooltip: 'مزامنة واستعادة الرسائل',
+                onPressed: isSyncing
+                    ? null
+                    : () {
+                        ref
+                            .read(chatRepositoryProvider)
+                            .requestHistorySync(
+                              widget.otherUserId,
+                              force: true,
+                            );
+                      },
+                icon: Icon(
+                  Icons.sync_rounded,
+                  size: 21,
+                  color: isSyncing ? theme.colorScheme.primary : null,
+                )
+                    .animate(target: isSyncing ? 1 : 0)
+                    .rotate(duration: 1000.ms),
+              );
+            },
           ),
         IconButton(
-          icon: const Icon(Icons.search),
+          icon: const Icon(Icons.search_rounded, size: 22),
           tooltip: 'بحث في المحادثة',
           onPressed: () {
             setState(() {
@@ -1441,6 +1619,103 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             });
           },
         ),
+        if (!widget.isGroup)
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, size: 21),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            onSelected: (value) async {
+              if (value == 'profile') {
+                final user = ref
+                    .read(userProfileProvider(widget.otherUserId))
+                    .value;
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => UserProfileBottomSheet(
+                    userId: widget.otherUserId,
+                    userName: user?.displayName ?? widget.userName,
+                    photoContent: user?.photoURL,
+                    roomId: _roomId,
+                    onSearchRequested: () {
+                      if (mounted) setState(() => _isSearching = true);
+                    },
+                  ),
+                );
+              } else if (value == 'sync') {
+                await ref
+                    .read(chatRepositoryProvider)
+                    .requestHistorySync(widget.otherUserId, force: true);
+              } else if (value == 'clear' && _roomId != null) {
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('مسح سجل المحادثة؟'),
+                    content: const Text(
+                      'سيتم حذف الرسائل من جهازك فقط، ولن تعود الرسائل المحذوفة أثناء المزامنة.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('إلغاء'),
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('مسح'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirm == true && _roomId != null) {
+                  await ref.read(chatRepositoryProvider).deleteChat(_roomId!);
+                }
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'profile',
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('الملف الشخصي والأمان'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'sync',
+                child: Row(
+                  children: [
+                    Icon(Icons.sync_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('مزامنة السجل المشفر'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'clear',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cleaning_services_outlined,
+                      size: 19,
+                      color: Colors.orange,
+                    ),
+                    SizedBox(width: 10),
+                    Text(
+                      'مسح السجل المحلي',
+                      style: TextStyle(color: Colors.orange),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
       ],
       title: widget.isGroup
           ? _buildGroupTitle()
@@ -1466,9 +1741,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       backgroundColor: Colors.transparent,
                       builder: (_) => UserProfileBottomSheet(
                         userId: widget.otherUserId,
-                        userName: widget.userName,
+                        userName: user?.displayName ?? widget.userName,
                         photoContent: photoURL,
                         roomId: _roomId,
+                        onSearchRequested: () {
+                          if (mounted) setState(() => _isSearching = true);
+                        },
                       ),
                     );
                   },
@@ -1479,8 +1757,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Widget _buildGroupTitle() {
-    // جلب بيانات الغرفة الحية لعرض عدد الأعضاء
-    // OPTIMIZATION: Watch ONLY this chat room, not all chats
     return StreamBuilder<ChatRoom?>(
       stream: _roomId == null
           ? const Stream.empty()
@@ -1489,7 +1765,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         final room = snapshot.data;
 
         if (room == null) {
-          // Fallback while loading or if null
           return _buildChatTitle(
             name: widget.userName,
             photoURL: null,
@@ -1506,7 +1781,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           name: room.groupName ?? widget.userName,
           photoURL: room.groupIcon,
           isGroup: true,
-          groupSubtitle: subtitle, // تمرير عدد الأعضاء
+          groupSubtitle: subtitle,
           onTap: () {
             if (_roomId != null) {
               Navigator.push(
@@ -1530,6 +1805,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     bool isGroup = false,
     String? groupSubtitle,
   }) {
+    final theme = Theme.of(context);
     ImageProvider? imageProvider;
     if (photoURL != null && photoURL.isNotEmpty) {
       if (photoURL.startsWith('http')) {
@@ -1543,159 +1819,182 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     return InkWell(
       onTap: onTap,
-      child: Row(
-        children: [
-          Stack(
-            children: [
-              CircleAvatar(
-                backgroundColor: Theme.of(
-                  context,
-                ).colorScheme.primary.withOpacity(0.1),
-                backgroundImage: imageProvider,
-                child: imageProvider == null
-                    ? (isGroup
-                          ? Icon(
-                              Icons.groups,
-                              color: Theme.of(context).colorScheme.primary,
-                            )
-                          : Text(
-                              name.isNotEmpty ? name[0] : '?',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.primary,
-                              ),
-                            ))
-                    : null,
-              ),
-              if (!isGroup && isOnlineStream != null)
-                Positioned(
-                  bottom: 0,
-                  right: 0,
-                  child: StreamBuilder<Map<String, dynamic>>(
-                    stream: isOnlineStream,
-                    builder: (context, snapshot) {
-                      final data = snapshot.data;
-                      final isOnline = data?['state'] == 'online';
-                      if (!isOnline) return const SizedBox.shrink();
-                      return Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            width: 2,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+        child: Row(
+          children: [
+            Stack(
               children: [
-                Text(
-                  name,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                CircleAvatar(
+                  radius: 19,
+                  backgroundColor: theme.colorScheme.primary.withValues(
+                    alpha: 0.12,
                   ),
+                  backgroundImage: imageProvider,
+                  onBackgroundImageError: imageProvider != null
+                      ? (_, _) {}
+                      : null,
+                  child: imageProvider == null
+                      ? (isGroup
+                            ? Icon(
+                                Icons.groups_rounded,
+                                size: 20,
+                                color: theme.colorScheme.primary,
+                              )
+                            : Text(
+                                name.isNotEmpty ? name[0].toUpperCase() : '?',
+                                style: TextStyle(
+                                  color: theme.colorScheme.primary,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ))
+                      : null,
                 ),
-                // Subtitle: Typing...
-                StreamBuilder<List<String>>(
-                  stream: ref
-                      .watch(chatRepositoryProvider)
-                      .getTypingUsers(_roomId ?? widget.otherUserId),
-                  builder: (context, typingSnapshot) {
-                    final typingUsers = typingSnapshot.data ?? [];
-                    // في المجموعات، أي شخص يكتب يظهر هنا
-                    // في الخاص، نتأكد أن الشخص الآخر هو من يكتب
-                    final isTyping = isGroup
-                        ? typingUsers.isNotEmpty
-                        : typingUsers.contains(widget.otherUserId);
-
-                    if (isTyping) {
-                      return Text(
-                            isGroup && typingUsers.length > 1
-                                ? '${typingUsers.length} يكتبون...'
-                                : 'يكتب الآن...',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.primary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                if (!isGroup && isOnlineStream != null)
+                  Positioned(
+                    bottom: 0,
+                    right: 0,
+                    child: StreamBuilder<Map<String, dynamic>>(
+                      stream: isOnlineStream,
+                      builder: (context, snapshot) {
+                        final data = snapshot.data;
+                        final isOnline = data?['state'] == 'online';
+                        if (!isOnline) return const SizedBox.shrink();
+                        return Container(
+                          width: 11,
+                          height: 11,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: theme.scaffoldBackgroundColor,
+                              width: 2,
                             ),
-                          )
-                          .animate(onPlay: (c) => c.repeat())
-                          .fade(duration: 500.ms);
-                    }
-
-                    // Presence Subtitle (Only for Private Chats)
-                    if (!isGroup && isOnlineStream != null) {
-                      return StreamBuilder<Map<String, dynamic>>(
-                        stream: isOnlineStream,
-                        builder: (context, snapshot) {
-                          final data = snapshot.data;
-                          if (data == null) return const SizedBox.shrink();
-                          final state = data['state'];
-                          final lastChanged = data['last_changed'];
-
-                          if (state == 'online') {
-                            return Text(
-                              'نشط الآن',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.primary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            );
-                          } else if (lastChanged != null) {
-                            final date = DateTime.fromMillisecondsSinceEpoch(
-                              lastChanged as int,
-                            );
-                            return Text(
-                              'آخر ظهور ${_formatLastSeen(date)}',
-                              style: TextStyle(
-                                color: Theme.of(context).iconTheme.color,
-                                fontSize: 12,
-                              ),
-                            );
-                          }
-                          return const SizedBox.shrink();
-                        },
-                      );
-                    }
-
-                    // For Groups, maybe show member count or nothing
-                    if (isGroup) {
-                      return Text(
-                        'انقر للتفاصيل', // سيتم استبداله بـ groupSubtitle إذا لم يكن هناك كتابة
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      );
-                    }
-
-                    return const SizedBox.shrink();
-                  },
-                ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
-          ),
-          // عرض عدد الأعضاء إذا لم يكن هناك أحد يكتب
-          if (isGroup && groupSubtitle != null)
-            Text(
-              groupSubtitle,
-              style: TextStyle(
-                fontSize: 10,
-                color: Theme.of(context).textTheme.bodySmall?.color,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (!isGroup) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 13,
+                          color: const Color(0xFF10B981).withValues(
+                            alpha: 0.85,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 1),
+                  StreamBuilder<List<String>>(
+                    stream: ref
+                        .watch(chatRepositoryProvider)
+                        .getTypingUsers(_roomId ?? widget.otherUserId),
+                    builder: (context, typingSnapshot) {
+                      final typingUsers = typingSnapshot.data ?? [];
+                      final isTyping = isGroup
+                          ? typingUsers.isNotEmpty
+                          : typingUsers.contains(widget.otherUserId);
+
+                      if (isTyping) {
+                        return Text(
+                          isGroup && typingUsers.length > 1
+                              ? '${typingUsers.length} يكتبون الآن...'
+                              : 'يكتب الآن...',
+                          style: TextStyle(
+                            color: theme.colorScheme.primary,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        );
+                      }
+
+                      if (!isGroup && isOnlineStream != null) {
+                        return StreamBuilder<Map<String, dynamic>>(
+                          stream: isOnlineStream,
+                          builder: (context, snapshot) {
+                            final data = snapshot.data;
+                            final state = data?['state'];
+                            final lastChanged = data?['last_changed'];
+
+                            if (state == 'online') {
+                              return const Text(
+                                'متصل الآن',
+                                style: TextStyle(
+                                  color: Color(0xFF10B981),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              );
+                            } else if (lastChanged is int) {
+                              final date = DateTime.fromMillisecondsSinceEpoch(
+                                lastChanged,
+                              );
+                              return Text(
+                                'آخر ظهور ${_formatLastSeen(date)}',
+                                style: TextStyle(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  fontSize: 11.5,
+                                ),
+                              );
+                            }
+                            return Text(
+                              'مشفرة طرفياً • اضغط للتفاصيل',
+                              style: TextStyle(
+                                color: theme.colorScheme.onSurfaceVariant
+                                    .withValues(alpha: 0.78),
+                                fontSize: 11,
+                              ),
+                            );
+                          },
+                        );
+                      }
+
+                      if (isGroup) {
+                        return Text(
+                          groupSubtitle != null
+                              ? '$groupSubtitle • انقر للتفاصيل'
+                              : 'انقر للتفاصيل',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        );
+                      }
+
+                      return const SizedBox.shrink();
+                    },
+                  ),
+                ],
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1703,17 +2002,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String _formatLastSeen(DateTime time) {
     final diff = DateTime.now().difference(time);
     if (diff.inMinutes < 1) {
-      return 'الآن'; // Just now / close
+      return 'الآن';
     } else if (diff.inMinutes < 60) {
-      return 'منذ ${diff.inMinutes} د'; // 1 minute
+      return 'منذ ${diff.inMinutes} د';
     } else if (diff.inHours < 24) {
-      return 'منذ ${diff.inHours} س'; // 1 hour
+      return 'منذ ${diff.inHours} س';
     } else if (diff.inDays < 7) {
-      return 'منذ ${diff.inDays} يوم'; // 1 day
+      return 'منذ ${diff.inDays} يوم';
     } else if (diff.inDays < 30) {
-      return 'منذ أسبوع'; // 1 week (as requested: "if week passed say since week")
+      return 'منذ أسبوع';
     } else {
-      return 'منذ وقت طويل'; // Long time
+      return 'منذ وقت طويل';
     }
   }
 
@@ -1731,28 +2030,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final bool isAdmin =
                 (room.admins?.contains(myId) ?? false) || isCreator;
             canPost = !room.onlyAdminsCanPost || isAdmin;
-          } catch (_) {
-            // Room might not be sync'd or found yet, allow by default or strict default?
-            // Allow default until loaded
-          }
+          } catch (_) {}
         }
 
         if (!canPost) {
           return Container(
             padding: const EdgeInsets.all(16),
-            color: Theme.of(context).colorScheme.surfaceVariant,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
             alignment: Alignment.center,
             child: Text(
-              '🔒 المحادثة للمشرفين فقط',
+              '🔒 الإرسال متاح للمشرفين فقط',
               style: TextStyle(
-                color: Theme.of(context).textTheme.bodySmall?.color,
-                fontWeight: FontWeight.bold,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
               ),
             ),
           );
         }
 
-        // Check Mute Status
         final myId = FirebaseAuth.instance.currentUser?.uid;
         final bool isMuted =
             _roomId != null &&
@@ -1763,11 +2058,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ref.read(localStorageServiceProvider).isMuted(myId, _roomId!));
 
         return Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             if (isMuted)
               Container(
                 width: double.infinity,
-                color: Theme.of(context).colorScheme.surfaceVariant,
+                color: Theme.of(
+                  context,
+                ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
                 padding: const EdgeInsets.symmetric(
                   vertical: 4,
                   horizontal: 16,
@@ -1777,15 +2075,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   children: [
                     Icon(
                       Icons.notifications_off_outlined,
-                      size: 14,
-                      color: Theme.of(context).textTheme.bodySmall?.color,
+                      size: 13,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Text(
-                      'التنبيهات مكتومة لهذه المحادثة',
+                      'الإشعارات مكتومة لهذه المحادثة',
                       style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).textTheme.bodySmall?.color,
+                        fontSize: 11.5,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],
@@ -1801,382 +2099,243 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Widget _buildInputTextField() {
     final maxChatWidth = ResponsiveUtils.maxChatContentWidth(context);
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     return Align(
       alignment: Alignment.center,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxChatWidth),
         child: Container(
-          margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          margin: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
+            color: isDark
+                ? const Color(0xFF161E29)
+                : theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(
+                alpha: isDark ? 0.3 : 0.55,
+              ),
+            ),
             boxShadow: [
               BoxShadow(
-                color: theme.colorScheme.shadow.withValues(alpha: 0.12),
+                color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.05),
                 blurRadius: 12,
-                offset: const Offset(0, 4),
+                offset: const Offset(0, 3),
               ),
             ],
           ),
           child: SafeArea(
-            child: Row(
-              children: [
-                if (_isRecording)
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            Theme.of(context).colorScheme.errorContainer,
-                            Theme.of(
-                              context,
-                            ).colorScheme.errorContainer.withOpacity(0.7),
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.error.withOpacity(0.4),
-                          width: 2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.error.withOpacity(0.2),
-                            blurRadius: 12,
-                            spreadRadius: 1,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Row(
+            top: false,
+            child: _isRecording
+                ? _buildVoiceRecordingBar(theme)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_replyMessage != null) _buildReplyPreview(),
+                      if (_editingMessageId != null) _buildEditingPreview(),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          // Animated Mic Icon
-                          Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [
-                                      Theme.of(context).colorScheme.error,
-                                      Theme.of(
-                                        context,
-                                      ).colorScheme.error.withOpacity(0.8),
-                                    ],
-                                  ),
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.error.withOpacity(0.4),
-                                      blurRadius: 8,
-                                      spreadRadius: 2,
-                                    ),
-                                  ],
-                                ),
-                                child: Icon(
-                                  Icons.mic_rounded,
-                                  color: Theme.of(context).colorScheme.onError,
-                                  size: 24,
-                                ),
-                              )
-                              .animate(onPlay: (c) => c.repeat(reverse: true))
-                              .scale(
-                                begin: const Offset(1, 1),
-                                end: const Offset(1.15, 1.15),
-                                duration: 600.ms,
-                                curve: Curves.easeInOut,
-                              )
-                              .then()
-                              .shimmer(
-                                duration: 1000.ms,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onError.withOpacity(0.3),
-                              ),
-                          const SizedBox(width: 16),
-                          // Duration Display
-                          Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.surface.withOpacity(0.3),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  _formatDuration(_recordingDuration),
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onError,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    letterSpacing: 1.2,
-                                  ),
-                                ),
-                              )
-                              .animate(onPlay: (c) => c.repeat(reverse: true))
-                              .fadeIn(duration: 500.ms, delay: 500.ms),
-                          const Spacer(),
-                          // Cancel Button
-                          Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              onTap: () => _stopRecording(send: false),
-                              borderRadius: BorderRadius.circular(20),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.surface.withOpacity(0.3),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.outline.withOpacity(0.3),
-                                  ),
-                                ),
-                                child: Text(
-                                  'إلغاء',
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onError.withOpacity(0.9),
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ),
+                          IconButton(
+                            onPressed: _showAttachmentMenu,
+                            tooltip: 'إرفاق ملف أو صورة',
+                            style: IconButton.styleFrom(
+                              backgroundColor: theme
+                                  .colorScheme
+                                  .surfaceContainerHighest
+                                  .withValues(alpha: 0.6),
+                              minimumSize: const Size(42, 42),
+                              padding: EdgeInsets.zero,
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          // Send Button
-                          Material(
-                                color: Colors.transparent,
-                                child: InkWell(
-                                  onTap: () => _stopRecording(send: true),
-                                  borderRadius: BorderRadius.circular(24),
-                                  child: Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                        colors: [
-                                          Theme.of(context).colorScheme.error,
-                                          Theme.of(
-                                            context,
-                                          ).colorScheme.error.withOpacity(0.8),
-                                        ],
-                                      ),
-                                      shape: BoxShape.circle,
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Theme.of(
-                                            context,
-                                          ).colorScheme.error.withOpacity(0.4),
-                                          blurRadius: 12,
-                                          spreadRadius: 2,
-                                          offset: const Offset(0, 4),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Icon(
-                                      Icons.send_rounded,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.onError,
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                              )
-                              .animate()
-                              .scale(
-                                duration: 300.ms,
-                                curve: Curves.easeOutBack,
-                              )
-                              .shimmer(
-                                delay: 200.ms,
-                                duration: 1500.ms,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onError.withOpacity(0.3),
-                              ),
-                        ],
-                      ),
-                    ),
-                  )
-                else ...[
-                  // Enhanced Image Button
-                  Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: _showAttachmentMenu,
-                          borderRadius: BorderRadius.circular(16),
-                          child: Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.75),
-                                width: 1.0,
-                              ),
-                            ),
-                            child: Icon(
-                              Icons.attach_file_rounded,
-                              color: Theme.of(context).colorScheme.primary,
+                            icon: Icon(
+                              Icons.add_rounded,
+                              color: theme.colorScheme.primary,
                               size: 24,
                             ),
                           ),
-                        ),
-                      )
-                      .animate()
-                      .scale(duration: 200.ms, curve: Curves.easeOutBack)
-                      .shimmer(delay: 100.ms, duration: 1500.ms),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      children: [
-                        if (_replyMessage != null) _buildReplyPreview(),
-                        if (_editingMessageId != null) _buildEditingPreview(),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surface,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: theme.colorScheme.outlineVariant,
-                              width: 1,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 42),
+                              child: Center(
+                                child: TextField(
+                                  controller: _msgController,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    height: 1.35,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
+                                  decoration: InputDecoration(
+                                    hintText: 'اكتب رسالة مشفرة...',
+                                    hintStyle: TextStyle(
+                                      color: theme.colorScheme.onSurfaceVariant
+                                          .withValues(alpha: 0.75),
+                                      fontSize: 14.5,
+                                    ),
+                                    border: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 10,
+                                    ),
+                                    isDense: true,
+                                  ),
+                                  minLines: 1,
+                                  maxLines: 5,
+                                ),
+                              ),
                             ),
                           ),
-                          child: TextField(
-                            controller: _msgController,
-                            style: TextStyle(
-                              fontSize: 16,
-                              letterSpacing: 0.2,
-                              color: Theme.of(
-                                context,
-                              ).textTheme.bodyLarge?.color,
-                            ),
-                            decoration: InputDecoration(
-                              hintText: 'اكتب رسالة...',
-                              hintStyle: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant
-                                    .withValues(alpha: 0.9),
-                                letterSpacing: 0.2,
-                              ),
-                              border: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 14,
-                              ),
-                              isDense: true,
-                            ),
-                            minLines: 1,
-                            maxLines: 4,
+                          const SizedBox(width: 6),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _msgController,
+                            builder: (context, value, child) {
+                              final isTextEmpty = value.text.trim().isEmpty;
+                              return GestureDetector(
+                                onTap: isTextEmpty
+                                    ? _startRecording
+                                    : _sendMessage,
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  curve: Curves.easeOutCubic,
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: isTextEmpty
+                                        ? theme
+                                              .colorScheme
+                                              .surfaceContainerHighest
+                                              .withValues(alpha: 0.7)
+                                        : theme.colorScheme.primary,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    isTextEmpty
+                                        ? Icons.mic_none_rounded
+                                        : (_editingMessageId != null
+                                              ? Icons.check_rounded
+                                              : Icons.send_rounded),
+                                    color: isTextEmpty
+                                        ? theme.colorScheme.onSurface
+                                        : theme.colorScheme.onPrimary,
+                                    size: 20,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  // Enhanced Send Button with Animation
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _msgController,
-                    builder: (context, value, child) {
-                      final isTextEmpty = value.text.trim().isEmpty;
-                      return GestureDetector(
-                            onTap: isTextEmpty ? _startRecording : _sendMessage,
-                            child: Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: isTextEmpty
-                                    ? Theme.of(
-                                        context,
-                                      ).colorScheme.surfaceContainerHigh
-                                    : Theme.of(context).colorScheme.primary,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                isTextEmpty
-                                    ? Icons.mic_rounded
-                                    : (_editingMessageId != null
-                                          ? Icons.check_rounded
-                                          : Icons.send_rounded),
-                                color: isTextEmpty
-                                    ? Theme.of(context).colorScheme.onSurface
-                                    : Theme.of(context).colorScheme.onPrimary,
-                                size: 22,
-                              ),
-                            ),
-                          )
-                          .animate(target: isTextEmpty ? 0 : 1)
-                          .scale(
-                            begin: const Offset(1, 1),
-                            end: const Offset(1.05, 1.05),
-                            duration: 200.ms,
-                            curve: Curves.easeOutBack,
-                          )
-                          .shimmer(
-                            delay: 300.ms,
-                            duration: 1500.ms,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onPrimary.withOpacity(0.3),
-                          );
-                    },
-                  ),
-                ],
-              ],
-            ),
           ),
         ),
       ),
     );
   }
 
+  Widget _buildVoiceRecordingBar(ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Row(
+        children: [
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.error,
+              shape: BoxShape.circle,
+            ),
+          )
+              .animate(onPlay: (c) => c.repeat(reverse: true))
+              .fade(begin: 0.3, end: 1.0, duration: 550.ms),
+          const SizedBox(width: 10),
+          Text(
+            _formatDuration(_recordingDuration),
+            style: TextStyle(
+              color: theme.colorScheme.onSurface,
+              fontWeight: FontWeight.w700,
+              fontSize: 15,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'جاري تسجيل رسالة صوتية...',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => _stopRecording(send: false),
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+              visualDensity: VisualDensity.compact,
+            ),
+            child: const Text(
+              'إلغاء',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            onTap: () => _stopRecording(send: true),
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.send_rounded,
+                color: theme.colorScheme.onPrimary,
+                size: 19,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildReplyPreview() {
+    final theme = Theme.of(context);
+    final msg = _replyMessage;
+    String previewText = msg?.text ?? '';
+    if (msg != null && previewText.trim().isEmpty) {
+      if (msg.type == 'image') {
+        previewText = '📷 صورة';
+      } else if (msg.type == 'audio' || msg.type == 'voice') {
+        previewText = '🎤 رسالة صوتية';
+      } else if (msg.type == 'file') {
+        previewText = '📎 ${msg.fileName ?? "ملف مرفق"}';
+      }
+    }
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceVariant,
-        borderRadius: BorderRadius.circular(12),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(14),
+        border: Border(
+          right: BorderSide(color: theme.colorScheme.primary, width: 3.5),
+        ),
       ),
       child: Row(
         children: [
+          Icon(
+            Icons.reply_rounded,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2184,18 +2343,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 Text(
                   'الرد على رسالة',
                   style: TextStyle(
-                    color: Theme.of(context).colorScheme.primary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.primary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
+                const SizedBox(height: 1),
                 Text(
-                  _replyMessage?.text ?? 'صورة/صوت',
+                  previewText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: Theme.of(context).textTheme.bodySmall?.color,
-                    fontSize: 13,
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 12.5,
                   ),
                 ),
               ],
@@ -2203,10 +2363,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
           IconButton(
             onPressed: _cancelReply,
+            visualDensity: VisualDensity.compact,
             icon: Icon(
-              Icons.close,
-              size: 20,
-              color: Theme.of(context).iconTheme.color,
+              Icons.close_rounded,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ],
@@ -2215,44 +2376,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Widget _buildEditingPreview() {
+    final theme = Theme.of(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
       decoration: BoxDecoration(
-        color: Theme.of(
-          context,
-        ).colorScheme.secondaryContainer.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.secondary.withOpacity(0.3),
-          width: 1,
+        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        border: Border(
+          right: BorderSide(color: theme.colorScheme.secondary, width: 3.5),
         ),
       ),
       child: Row(
         children: [
           Icon(
-            Icons.edit_rounded,
+            Icons.edit_outlined,
             size: 16,
-            color: Theme.of(context).colorScheme.secondary,
+            color: theme.colorScheme.secondary,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              ' ...تعديل الرسالة',
+              'تعديل الرسالة الحالية',
               style: TextStyle(
-                color: Theme.of(context).colorScheme.secondary,
+                color: theme.colorScheme.secondary,
                 fontSize: 12,
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
-          GestureDetector(
-            onTap: _cancelEdit,
-            child: Icon(
-              Icons.close,
+          IconButton(
+            onPressed: _cancelEdit,
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              Icons.close_rounded,
               size: 18,
-              color: Theme.of(context).iconTheme.color,
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ],
@@ -2266,25 +2426,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     bool isFirst,
     bool isLast,
   ) {
-    // 1. معالجة رسائل النظام (System Messages)
     if (msg.isSystemMessage || msg.type == 'system') {
       return Center(
         child: Container(
           margin: const EdgeInsets.symmetric(vertical: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(
             color: Theme.of(
               context,
-            ).colorScheme.surfaceVariant.withOpacity(0.6),
+            ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
             msg.text,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 11,
-              color: Theme.of(context).textTheme.bodySmall?.color,
-              fontWeight: FontWeight.bold,
+              fontSize: 11.5,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -2294,18 +2453,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final bubble = MessageBubble(
       message: msg,
       isMe: isMe,
-      isGroup: widget.isGroup, // Pass isGroup context
+      isGroup: widget.isGroup,
       isFirstInGroup: isFirst,
       isLastInGroup: isLast,
+      onSwipeReply: () => _onReply(msg),
       onLongPress: (details) =>
           _showMessageOptions(context, msg, details.globalPosition),
       onImageTap: (url) {
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => FullScreenImageScreen(imageUrl: url),
+            builder: (_) => FullScreenImageScreen(
+              imageUrl: url,
+              heroTag: 'msg_img_${msg.id}',
+            ),
           ),
         );
+      },
+      onAudioSeek: (position) async {
+        if (_playingAudioId == msg.id) {
+          await _audioPlayer.seek(position);
+        }
       },
       onAudioPlay: (url, msgId) async {
         if (_playingAudioId == msgId) {
@@ -2315,18 +2483,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           await _audioPlayer.stop();
           setState(() => _playingAudioId = msgId);
 
-          if (!url.startsWith('/') && !url.startsWith('http')) {
+          if (!url.startsWith('/') &&
+              !url.contains('\\') &&
+              !url.startsWith('http')) {
             try {
               final bytes = base64Decode(url);
               final temp = await getTemporaryDirectory();
-              final file = File('${temp.path}/temp_audio_${msgId}.m4a');
+              final file = File('${temp.path}/temp_audio_$msgId.m4a');
               await file.writeAsBytes(bytes);
               await _audioPlayer.play(DeviceFileSource(file.path));
             } catch (e) {
-              print('Audio play error: $e');
+              debugPrint('Audio play error: $e');
             }
           } else {
-            await _audioPlayer.play(DeviceFileSource(url));
+            await _audioPlayer.play(
+              DeviceFileSource(url.replaceFirst('file://', '')),
+            );
           }
         }
       },
@@ -2380,11 +2552,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     Offset tapPosition,
     bool isMe,
   ) {
-    // Group Logic
-    // 1. Delete for Everyone: Allowed if (It's my message) OR (I am Admin)
     final isAdmin =
         _roomId != null && ref.read(chatRepositoryProvider).amIAdmin(_roomId!);
     final canDeleteForEveryone = isMe || isAdmin;
+    final audioOrFileUrl = msg.audioUrl ?? msg.fileUrl;
 
     MessageContextMenu.show(
       context,
@@ -2399,32 +2570,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : null,
       onSave:
           (msg.type == 'image' && msg.imageUrl != null) ||
-              (msg.type == 'file' && msg.fileUrl != null)
+              ((msg.type == 'file' ||
+                      msg.type == 'audio' ||
+                      msg.type == 'voice') &&
+                  audioOrFileUrl != null)
           ? () {
               if (msg.type == 'image' && msg.imageUrl != null) {
                 _saveImage(msg.imageUrl!);
-              } else if (msg.type == 'file' && msg.fileUrl != null) {
-                _saveDocument(msg.fileUrl!, msg.fileName ?? 'ملف');
+              } else if (audioOrFileUrl != null) {
+                _saveDocument(
+                  audioOrFileUrl,
+                  msg.fileName ??
+                      (msg.type == 'audio' || msg.type == 'voice'
+                          ? 'voice_${msg.id}.m4a'
+                          : 'ملف'),
+                );
               }
             }
           : null,
       onEdit: () => _onEdit(msg),
       onTestDeleteLocal: (msg.type == 'image' || msg.type == 'file')
           ? () async {
-              Navigator.pop(context);
               final path = msg.type == 'image' ? msg.imageUrl : msg.fileUrl;
               if (path != null && !path.startsWith('http')) {
                 try {
-                  final file = File(path);
+                  final file = File(path.replaceFirst('file://', ''));
                   if (file.existsSync()) {
                     file.deleteSync();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'تم حذف الملف من ذاكرة الجهاز. اخرج من المحادثة وادخل مجدداً لتجربة الاستدعاء.',
+                    if (mounted) {
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'تمت إزالة النسخة المحلية من الجهاز. يمكنك الضغط على البطاقة لاستعادتها.',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
                   }
                 } catch (e) {
                   debugPrint('Error deleting local file: $e');
@@ -2441,9 +2623,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     Offset tapPosition,
     bool isMe,
   ) {
-    // Private Logic
-    // 1. Delete for Everyone: Allowed only if it's my message
     final canDeleteForEveryone = isMe;
+    final audioOrFileUrl = msg.audioUrl ?? msg.fileUrl;
 
     MessageContextMenu.show(
       context,
@@ -2458,32 +2639,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : null,
       onSave:
           (msg.type == 'image' && msg.imageUrl != null) ||
-              (msg.type == 'file' && msg.fileUrl != null)
+              ((msg.type == 'file' ||
+                      msg.type == 'audio' ||
+                      msg.type == 'voice') &&
+                  audioOrFileUrl != null)
           ? () {
               if (msg.type == 'image' && msg.imageUrl != null) {
                 _saveImage(msg.imageUrl!);
-              } else if (msg.type == 'file' && msg.fileUrl != null) {
-                _saveDocument(msg.fileUrl!, msg.fileName ?? 'ملف');
+              } else if (audioOrFileUrl != null) {
+                _saveDocument(
+                  audioOrFileUrl,
+                  msg.fileName ??
+                      (msg.type == 'audio' || msg.type == 'voice'
+                          ? 'voice_${msg.id}.m4a'
+                          : 'ملف'),
+                );
               }
             }
           : null,
       onEdit: () => _onEdit(msg),
       onTestDeleteLocal: (msg.type == 'image' || msg.type == 'file')
           ? () async {
-              Navigator.pop(context);
               final path = msg.type == 'image' ? msg.imageUrl : msg.fileUrl;
               if (path != null && !path.startsWith('http')) {
                 try {
-                  final file = File(path);
+                  final file = File(path.replaceFirst('file://', ''));
                   if (file.existsSync()) {
                     file.deleteSync();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'تم حذف الملف من ذاكرة الجهاز. اخرج من المحادثة وادخل مجدداً لتجربة الاستدعاء.',
+                    if (mounted) {
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'تمت إزالة النسخة المحلية من الجهاز. يمكنك الضغط على البطاقة لاستعادتها.',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
                   }
                 } catch (e) {
                   debugPrint('Error deleting local file: $e');
@@ -2838,6 +3030,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Widget _buildDateHeader(DateTime date) {
+    final theme = Theme.of(context);
     final now = DateTime.now();
     String text;
     if (_isSameDay(date, now)) {
@@ -2845,23 +3038,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     } else if (_isSameDay(date, now.subtract(const Duration(days: 1)))) {
       text = 'أمس';
     } else {
-      text = "${date.year}-${date.month}-${date.day}";
+      text =
+          "${date.year}/${date.month.toString().padLeft(2, '0')}/${date.day.toString().padLeft(2, '0')}";
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16.0),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceVariant,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 12,
-            color: Theme.of(context).iconTheme.color,
-            fontWeight: FontWeight.bold,
+      padding: const EdgeInsets.symmetric(vertical: 14.0),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ),

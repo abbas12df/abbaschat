@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'dart:convert';
 import '../../chat/screens/chat_screen.dart';
-import '../../chat/screens/add_group_members_screen.dart';
 import '../../chat/repositories/chat_repository.dart';
 import '../../chat/models/chat_room.dart';
 import '../../profile/screens/user_profile_details_screen.dart';
@@ -12,7 +11,8 @@ import 'add_contact_screen.dart';
 import 'edit_contact_screen.dart';
 
 class ContactsScreen extends ConsumerStatefulWidget {
-  const ContactsScreen({super.key});
+  final bool isEmbedded;
+  const ContactsScreen({super.key, this.isEmbedded = false});
 
   @override
   ConsumerState<ContactsScreen> createState() => _ContactsScreenState();
@@ -192,6 +192,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('جهات الاتصال'),
+        automaticallyImplyLeading: !widget.isEmbedded,
         elevation: 0,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(60),
@@ -223,6 +224,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       ),
       body: contactStream,
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'contacts_screen_fab',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const AddContactScreen()),

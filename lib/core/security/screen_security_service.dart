@@ -1,14 +1,23 @@
-import 'package:flutter/foundation.dart';
+﻿import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:screen_protector/screen_protector.dart';
+import '../local/local_storage_service.dart';
+import 'secure_storage_service.dart';
 
 class ScreenSecurityService {
   static const String _boxName = 'security_prefs';
   static const String _keyPreventScreenshots = 'prevent_screenshots';
 
+  static Future<Box> _openSecurePrefsBox() async {
+    final key = await SecureStorageService().getHiveEncryptionKey();
+    return LocalStorageService.openEncryptedBoxWithMigration(_boxName, key);
+  }
+
   /// Applies global screenshot protection based on saved Hive preference.
   static Future<void> applyGlobalProtection() async {
-    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) return;
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) return;
     try {
       final isEnabled = await isGlobalProtectionEnabled();
       if (isEnabled) {
@@ -24,7 +33,7 @@ class ScreenSecurityService {
   /// Returns true if global screenshot protection is enabled in security settings.
   static Future<bool> isGlobalProtectionEnabled() async {
     try {
-      final box = await Hive.openBox(_boxName);
+      final box = await _openSecurePrefsBox();
       return box.get(_keyPreventScreenshots, defaultValue: false) as bool;
     } catch (e) {
       debugPrint('Error reading screenshot protection setting: $e');
@@ -35,7 +44,7 @@ class ScreenSecurityService {
   /// Sets global screenshot protection preference and applies it immediately.
   static Future<void> setGlobalProtection(bool enabled) async {
     try {
-      final box = await Hive.openBox(_boxName);
+      final box = await _openSecurePrefsBox();
       await box.put(_keyPreventScreenshots, enabled);
       if (enabled) {
         await enableProtection();
@@ -67,7 +76,9 @@ class ScreenSecurityService {
 
   /// Enables protection for the current screen only.
   static Future<void> enableProtection() async {
-    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) return;
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) return;
     try {
       await ScreenProtector.preventScreenshotOn();
     } catch (e) {
@@ -77,7 +88,9 @@ class ScreenSecurityService {
 
   /// Disables protection for the current screen.
   static Future<void> disableProtection() async {
-    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) return;
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) return;
     try {
       await ScreenProtector.preventScreenshotOff();
     } catch (e) {

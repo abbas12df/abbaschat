@@ -1,3 +1,4 @@
+import '../../../core/utils/app_logger.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,7 +16,7 @@ final authServiceProvider = Provider<AuthService>((ref) {
 });
 
 final authStateProvider = StreamProvider<User?>((ref) {
-  return ref.watch(authServiceProvider).authStateChanges;
+  return ref.watch(authServiceProvider).userChanges;
 });
 
 class AuthService {
@@ -25,14 +26,21 @@ class AuthService {
   AuthService(this._auth, this._ref);
 
   Stream<User?> get authStateChanges => _auth.authStateChanges();
+  Stream<User?> get userChanges => _auth.userChanges();
 
   // Email/Password Sign Up
   Future<UserCredential> signUpWithEmail(String email, String password) async {
     try {
-      return await _auth.createUserWithEmailAndPassword(
+      final cred = await _auth.createUserWithEmailAndPassword(
         email: email,
         password: password,
       );
+      try {
+        await cred.user?.sendEmailVerification();
+      } catch (e) {
+        appLog('Error sending initial verification email: $e');
+      }
+      return cred;
     } catch (e) {
       rethrow;
     }
@@ -111,7 +119,7 @@ class AuthService {
 
       return await _auth.signInWithCredential(credential);
     } catch (e) {
-      print('Google Sign In Error: $e');
+      appLog('Google Sign In Error: $e');
       rethrow;
     }
   }
@@ -139,7 +147,7 @@ class AuthService {
 
       return await _auth.signInWithCredential(credential);
     } catch (e) {
-      print('Apple Sign In Error: $e');
+      appLog('Apple Sign In Error: $e');
       rethrow;
     }
   }
@@ -166,7 +174,7 @@ class AuthService {
       try {
         await _ref.read(chatRepositoryProvider).setOffline();
       } catch (e) {
-        print('DEBUG: Failed to set offline status on logout: $e');
+        appLog('DEBUG: Failed to set offline status on logout: $e');
       }
 
       if (!kIsWeb &&

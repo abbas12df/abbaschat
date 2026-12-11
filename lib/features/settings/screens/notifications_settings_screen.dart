@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+
+import '../../../core/widgets/nisaba_card.dart';
 import '../services/settings_service.dart';
 
 class NotificationsSettingsScreen extends ConsumerStatefulWidget {
@@ -56,15 +59,18 @@ class _NotificationsSettingsScreenState
     await ref.read(settingsServiceProvider).setNotificationSound(val);
 
     if (val) {
-      // Play a quick test sound
-      // AudioPlayer().play(AssetSource('sounds/notification.mp3'));
-      // Note: Needs asset setup, skipping for now to avoid crash
+      SystemSound.play(SystemSoundType.alert);
+      HapticFeedback.lightImpact();
     }
   }
 
   Future<void> _updateVibrate(bool val) async {
     setState(() => _vibrateEnabled = val);
     await ref.read(settingsServiceProvider).setNotificationVibrate(val);
+
+    if (val) {
+      HapticFeedback.mediumImpact();
+    }
   }
 
   Future<void> _updatePreview(bool val) async {
@@ -120,167 +126,397 @@ class _NotificationsSettingsScreenState
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('الإشعارات')),
+      appBar: AppBar(title: const Text('الإشعارات والتنبيهات')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          _buildInfoCard(
-            context,
-            'التحكم في التنبيهات',
-            'يمكنك تخصيص طريقة استقبالك لإشعارات الرسائل الجديدة.',
-            Icons.notifications_active_outlined,
-          ),
-
-          const SizedBox(height: 24),
-          _buildSectionHeader('عام'),
-          SwitchListTile(
-            title: const Text(
-              'تفعيل الإشعارات',
-              style: TextStyle(fontWeight: FontWeight.bold),
+          // Info banner
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEC4899).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: const Color(0xFFEC4899).withValues(alpha: 0.25),
+              ),
             ),
-            subtitle: const Text('استلام تنبيهات عند ورود رسائل جديدة'),
-            value: _notificationsEnabled,
-            activeColor: theme.colorScheme.primary,
-            onChanged: _updateNotifications,
-          ),
-
-          const Divider(height: 32),
-
-          _buildSectionHeader('التنبيهات'),
-          SwitchListTile(
-            title: const Text('الأصوات'),
-            subtitle: const Text('تشغيل نغمة عند الاستلام'),
-            value: _soundEnabled,
-            onChanged: _notificationsEnabled ? _updateSound : null,
-            activeColor: theme.colorScheme.primary,
-            secondary: Icon(
-              Icons.music_note,
-              color: _notificationsEnabled
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('الاهتزاز'),
-            subtitle: const Text('الاهتزاز عند الاستلام'),
-            value: _vibrateEnabled,
-            onChanged: _notificationsEnabled ? _updateVibrate : null,
-            activeColor: theme.colorScheme.primary,
-            secondary: Icon(
-              Icons.vibration,
-              color: _notificationsEnabled
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-
-          const Divider(height: 32),
-
-          _buildSectionHeader('الخصوصية'),
-          SwitchListTile(
-            title: const Text('معاينة الرسالة'),
-            subtitle: const Text('إظهار نص الرسالة داخل الإشعار'),
-            value: _showPreview,
-            onChanged: _notificationsEnabled ? _updatePreview : null,
-            activeColor: theme.colorScheme.primary,
-            secondary: Icon(
-              Icons.visibility_outlined,
-              color: _notificationsEnabled
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-
-          const Divider(height: 32),
-
-          _buildSectionHeader('جدولة الإشعارات'),
-          SwitchListTile(
-            title: const Text('عدم الإزعاج'),
-            subtitle: const Text('تعطيل الإشعارات في أوقات معينة'),
-            value: _dndEnabled,
-            onChanged: _notificationsEnabled ? _updateDND : null,
-            activeColor: theme.colorScheme.primary,
-            secondary: Icon(
-              Icons.bedtime,
-              color: _notificationsEnabled && _dndEnabled
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          if (_dndEnabled && _notificationsEnabled)
-            ListTile(
-              title: const Text('من'),
-              subtitle: Text(_dndStart),
-              trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-              onTap: () => _selectDNDTime(true),
-            ),
-          if (_dndEnabled && _notificationsEnabled)
-            ListTile(
-              title: const Text('إلى'),
-              subtitle: Text(_dndEnd),
-              trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-              onTap: () => _selectDNDTime(false),
-            ),
-        ],
-      ).animate().fadeIn(),
-    );
-  }
-
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8, right: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Theme.of(context).primaryColor,
-          fontWeight: FontWeight.bold,
-          fontSize: 14,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInfoCard(
-    BuildContext context,
-    String title,
-    String subtitle,
-    IconData icon,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: Theme.of(context).iconTheme.color, size: 32),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEC4899).withValues(alpha: 0.2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.notifications_active_rounded,
+                    color: Color(0xFFEC4899),
+                    size: 24,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'إشعارات فورية موثوقة',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'تصلك الرسائل الجديدة فورياً مع حماية خصوصية المحتوى على شاشة القفل.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
+
+          const SizedBox(height: 24),
+
+          // Master Switch
+          NisabaCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    _notificationsEnabled
+                        ? Icons.notifications_rounded
+                        : Icons.notifications_off_rounded,
+                    color: theme.colorScheme.primary,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'تفعيل الإشعارات',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'استلام تنبيهات الرسائل الواردة',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch.adaptive(
+                  value: _notificationsEnabled,
+                  onChanged: _updateNotifications,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Sub-options
+          _buildSectionTitle(context, 'نغمة التنبيه والسلوك'),
+          const SizedBox(height: 6),
+
+          NisabaCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                _buildToggleRow(
+                  icon: Icons.music_note_rounded,
+                  iconColor: const Color(0xFF6366F1),
+                  title: 'أصوات التنبيه',
+                  subtitle: 'تشغيل نغمة صوتية عند استلام رسالة جديدة',
+                  value: _soundEnabled,
+                  enabled: _notificationsEnabled,
+                  onChanged: _updateSound,
+                  showDivider: true,
+                ),
+                _buildToggleRow(
+                  icon: Icons.vibration_rounded,
+                  iconColor: const Color(0xFF10B981),
+                  title: 'الاهتزاز (Haptics)',
+                  subtitle: 'الاهتزاز اللمسي الخفيف عند وصول رسالة',
+                  value: _vibrateEnabled,
+                  enabled: _notificationsEnabled,
+                  onChanged: _updateVibrate,
+                  showDivider: true,
+                ),
+                _buildToggleRow(
+                  icon: Icons.visibility_rounded,
+                  iconColor: const Color(0xFF0EA5E9),
+                  title: 'معاينة نص الرسالة',
+                  subtitle: 'إظهار نص ومحتوى الرسالة في نافذة التنبيه',
+                  value: _showPreview,
+                  enabled: _notificationsEnabled,
+                  onChanged: _updatePreview,
+                  showDivider: false,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // DND
+          _buildSectionTitle(context, 'وضع عدم الإزعاج (الهدوء)'),
+          const SizedBox(height: 6),
+
+          NisabaCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                _buildToggleRow(
+                  icon: Icons.bedtime_rounded,
+                  iconColor: const Color(0xFF8B5CF6),
+                  title: 'تفعيل وضع عدم الإزعاج',
+                  subtitle: 'كتم كافة التنبيهات والأصوات خلال ساعات محددة',
+                  value: _dndEnabled,
+                  enabled: _notificationsEnabled,
+                  onChanged: _updateDND,
+                  showDivider: _dndEnabled && _notificationsEnabled,
+                ),
+                if (_dndEnabled && _notificationsEnabled)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => _selectDNDTime(true),
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.5),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: theme.colorScheme.outlineVariant,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.nightlight_round,
+                                        size: 16,
+                                        color: Color(0xFF8B5CF6),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'يبدأ من',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: theme
+                                              .colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _dndStart,
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => _selectDNDTime(false),
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.5),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: theme.colorScheme.outlineVariant,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.wb_sunny_rounded,
+                                        size: 16,
+                                        color: Color(0xFFF59E0B),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'ينتهي عند',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: theme
+                                              .colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _dndEnd,
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ).animate().fadeIn(duration: 250.ms),
+    );
+  }
+
+  Widget _buildSectionTitle(BuildContext context, String title) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 14,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildToggleRow({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required bool value,
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+    required bool showDivider,
+  }) {
+    final theme = Theme.of(context);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: (enabled ? iconColor : Colors.grey)
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  icon,
+                  size: 22,
+                  color: enabled ? iconColor : Colors.grey,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: enabled
+                            ? null
+                            : theme.colorScheme.onSurface.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant.withValues(
+                          alpha: enabled ? 1.0 : 0.5,
+                        ),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch.adaptive(
+                value: value,
+                onChanged: enabled ? onChanged : null,
+              ),
+            ],
+          ),
+        ),
+        if (showDivider)
+          Divider(
+            height: 1,
+            indent: 68,
+            endIndent: 16,
+            color: theme.dividerColor.withValues(alpha: 0.5),
+          ),
+      ],
     );
   }
 }

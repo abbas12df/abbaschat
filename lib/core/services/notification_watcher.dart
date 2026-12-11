@@ -32,12 +32,15 @@ class NotificationWatcher extends ConsumerWidget {
 
       for (var chat in nextChats) {
         final prevChat = previousChats[chat.id];
+        final myUnreadCount = chat.unreadCounts[currentUser?.uid] ?? 0;
+        final prevUnreadCount = prevChat?.unreadCounts[currentUser?.uid] ?? 0;
 
         // LOGIC REFINED:
         // 1. New Chat: prevChat is null.
-        // 2. Updated Chat: Last message time changed.
+        // 2. Updated Chat: Unread count increased OR last message time advanced.
         bool isNewOrUpdated =
             prevChat == null ||
+            myUnreadCount > prevUnreadCount ||
             chat.lastMessageTime.isAfter(prevChat.lastMessageTime);
 
         if (isNewOrUpdated) {
@@ -51,22 +54,13 @@ class NotificationWatcher extends ConsumerWidget {
             continue;
           }
 
-          // 4. Trigger Notification Logic
-          // We only notify if the LAST message was NOT sent by me
-          // (Assuming lastMessageSenderId is available or we infer from unread)
-          // The unread count check is good, but for the very first message
-          // unread count goes from 0 -> 1.
-
-          final myUnreadCount = chat.unreadCounts[currentUser?.uid] ?? 0;
-          final prevUnreadCount = prevChat?.unreadCounts[currentUser?.uid] ?? 0;
-
           bool shouldNotify = false;
 
           // Condition A: Unread count increased
           if (currentUser != null && myUnreadCount > prevUnreadCount) {
             shouldNotify = true;
           }
-          // Condition B: New chat with unread messages (Fix for first message)
+          // Condition B: New/reopened chat with unread messages
           else if (prevChat == null && myUnreadCount > 0) {
             shouldNotify = true;
           }
@@ -93,14 +87,37 @@ class NotificationWatcher extends ConsumerWidget {
               }
             }
 
-            // 3. Prepare Body based on Preview Setting
+            // 3. Prepare Title & Body based on Preview Setting
+            String titleText = chat.isGroup
+                ? (chat.groupName ?? 'مجموعة')
+                : 'رسالة جديدة';
+            if (!chat.isGroup && currentUser != null) {
+              final otherId = chat.participants.firstWhere(
+                (id) => id != currentUser.uid,
+                orElse: () => '',
+              );
+              if (otherId.isNotEmpty) {
+                try {
+                  final senderUser = await ref
+                      .read(chatRepositoryProvider)
+                      .getUserData(otherId);
+                  if (senderUser != null &&
+                      senderUser.displayName.trim().isNotEmpty) {
+                    titleText = senderUser.displayName.trim();
+                  }
+                } catch (_) {}
+              }
+            }
+
             final String bodyText = settings.notificationPreview
-                ? chat.lastMessage
+                ? (chat.lastMessage.trim().isNotEmpty
+                    ? chat.lastMessage
+                    : 'لديك رسالة جديدة')
                 : 'رسالة جديدة';
 
             // Trigger Notification
             NotificationService().showNotification(
-              chat.isGroup ? chat.groupName ?? 'مجموعة' : 'رسالة جديدة',
+              titleText,
               bodyText,
               sound: settings.notificationSound,
               vibrate: settings.notificationVibrate,

@@ -1,3 +1,4 @@
+import 'core/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -8,10 +9,12 @@ import 'core/theme/nisaba_theme.dart';
 import 'features/auth/screens/auth_wrapper.dart';
 import 'core/services/notification_service.dart';
 import 'core/services/deep_link_service.dart';
+import 'core/services/supabase_helper_service.dart';
 
-import 'package:hive_flutter/hive_flutter.dart';
+
 import 'core/local/local_storage_service.dart';
 import 'core/security/crypto_service.dart';
+import 'core/security/device_integrity_service.dart';
 import 'core/security/secure_storage_service.dart';
 import 'features/settings/services/settings_service.dart';
 import 'core/security/app_lock_manager.dart';
@@ -36,21 +39,9 @@ void main() async {
   final secureStorage = SecureStorageService();
   final localStorage = LocalStorageService(secureStorage);
   await localStorage.init();
-  await Hive.openBox('global_app_settings');
+  await localStorage.openSecureBox('global_app_settings');
 
-  // Apply saved global screenshot protection
-  await ScreenSecurityService.applyGlobalProtection();
-
-  // Initialize Identity Keys (RSA)
-  await CryptoService().initializeKeys();
-
-  // Enable offline persistence (Firestore - Legacy, will be removed later or kept for other features)
-  FirebaseFirestore.instance.settings = const Settings(
-    persistenceEnabled: true,
-    cacheSizeBytes: 104857600, // 100 MB cache limit
-  );
-
-  await NotificationService().initialize();
+  // Render the initial UI immediately to prevent any startup ANR
   runApp(
     ProviderScope(
       overrides: [
@@ -60,6 +51,38 @@ void main() async {
       child: const MyApp(),
     ),
   );
+
+  // Initialize heavy non-UI services asynchronously after startup
+  _initDeferredServices();
+}
+
+void _initDeferredServices() {
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    try {
+      // 1. Screenshot protection
+      await ScreenSecurityService.applyGlobalProtection();
+
+      // 2. Identity Keys (RSA)
+      await CryptoService().initializeKeys();
+
+      // 3. Device root/tamper integrity audit
+      DeviceIntegrityService.instance.auditAndReport();
+
+      // 4. Firestore offline persistence
+      try {
+        FirebaseFirestore.instance.settings = const Settings(
+          persistenceEnabled: true,
+          cacheSizeBytes: 104857600, // 100 MB cache limit
+        );
+      } catch (_) {}
+
+      // 5. Notifications & Supabase Relay
+      await NotificationService().initialize();
+      await SupabaseHelperService().initialize();
+    } catch (e) {
+      debugPrint('Deferred services init error: $e');
+    }
+  });
 }
 
 final themeModeProvider = StateProvider<ThemeMode>((ref) {
@@ -89,9 +112,9 @@ class _MyAppState extends ConsumerState<MyApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       try {
         ref.read(deepLinkServiceProvider).initialize();
-        print('DEBUG: DeepLinkService initialized in main.dart');
+        appLog('DEBUG: DeepLinkService initialized in main.dart');
       } catch (e) {
-        print('ERROR: Failed to initialize DeepLinkService: $e');
+        appLog('ERROR: Failed to initialize DeepLinkService: $e');
       }
     });
   }

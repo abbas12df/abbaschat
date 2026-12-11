@@ -30,19 +30,16 @@ vercel --prod
 ثم أعد النشر: `vercel --prod`
 
 ### 4. ربط التطبيق
-افتح `lib/core/services/push_notification_service.dart` وعدّل الثابتين أعلى الكلاس:
+مرّر رابط الوسيط عند تشغيل أو بناء التطبيق عبر `--dart-define`:
 
-```dart
-static const String _relayUrl = 'https://YOUR-PROJECT.vercel.app/api/send-push';
-static const String _relayKey = 'نفس-قيمة-RELAY_SECRET';
+```bash
+flutter run --dart-define=PUSH_RELAY_URL=https://YOUR-PROJECT.vercel.app/api/send-push --dart-define=PUSH_RELAY_KEY=نفس-قيمة-RELAY_SECRET
 ```
 
-ثم شغّل التطبيق — سيرسل الإشعارات عبر Vercel تلقائياً.
+ملاحظة: يرسل التطبيق رمز المصادقة (`Firebase Auth ID Token`) مع كل طلب تلقائياً للتحقق من هوية المرسل على الخادم، ولا توجد أي مفاتيح حساب خدمة (Service Account) داخل التطبيق.
 
-## بعد أن تتأكد أن الإشعارات تعمل
-
-1. احذف `lib/core/security/secure_service_account.dart` والمسار الاحتياطي (LEGACY FALLBACK) من الخدمة.
-2. **أبطل مفتاح حساب الخدمة القديم** المدمج سابقاً:
+## بعد النشر: خطوة أمنية إلزامية
+1. **أبطل مفتاح حساب الخدمة القديم** الذي كان مدمجاً سابقاً:
    Google Cloud Console ← IAM & Admin ← Service Accounts ← Keys ← حذف.
 
 ## ملاحظات

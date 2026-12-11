@@ -1,7 +1,8 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'dart:ui';
+import 'package:intl/intl.dart' as intl;
 import '../models/message.dart';
 
 class MessageContextMenu extends StatelessWidget {
@@ -12,9 +13,9 @@ class MessageContextMenu extends StatelessWidget {
   final VoidCallback onReply;
   final VoidCallback onDeleteForMe;
   final VoidCallback? onDeleteForEveryone;
-  final VoidCallback? onSave; // New: Save Image/Audio
-  final VoidCallback? onEdit; // New: Edit Message
-  final VoidCallback? onTestDeleteLocal; // New
+  final VoidCallback? onSave;
+  final VoidCallback? onEdit;
+  final VoidCallback? onTestDeleteLocal;
 
   const MessageContextMenu({
     super.key,
@@ -43,11 +44,12 @@ class MessageContextMenu extends StatelessWidget {
     VoidCallback? onEdit,
     VoidCallback? onTestDeleteLocal,
   }) {
+    HapticFeedback.mediumImpact();
     return Navigator.of(context).push(
       PageRouteBuilder(
         opaque: false,
         barrierDismissible: true,
-        barrierColor: Colors.black54,
+        barrierColor: Colors.black.withValues(alpha: 0.42),
         pageBuilder: (context, animation, secondaryAnimation) {
           return MessageContextMenu(
             message: message,
@@ -71,201 +73,288 @@ class MessageContextMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final size = MediaQuery.of(context).size;
+    final padding = MediaQuery.of(context).padding;
 
-    // Calculate position: try to show near the tap, but keep on screen
-    // Default: show below the tap
-    double top = tapPosition.dy;
-    double left = isMe
-        ? (size.width - 250 - 20)
-        : 20; // Align with bubble roughly
+    const double menuWidth = 240;
+    const double estimatedMenuHeight = 340;
 
-    // Adjust if too close to bottom
-    if (top > size.height - 300) {
-      top = tapPosition.dy - 300; // Show above
-    }
+    double top = tapPosition.dy - 24;
+    final minTop = padding.top + 16;
+    final maxTop = size.height - padding.bottom - estimatedMenuHeight - 16;
+    if (top > maxTop) top = maxTop;
+    if (top < minTop) top = minTop;
 
-    // Adjust horizontal to be near the tap/message
-    // message bubble width is dynamic, but menu width is fixed ~200-250
-    // Simplified: Centered horizontally or aligned to side?
-    // User wants "Near the message".
-    // If isMe (Right), align Right. If other (Left), align Left.
-
-    if (isMe) {
-      left = size.width - 220; // 20 padding
-    } else {
-      left = 20;
-    }
+    final double left = isMe
+        ? (size.width - menuWidth - 16).clamp(16.0, size.width - menuWidth - 16)
+        : 16.0;
 
     return Stack(
       children: [
-        // Backdrop (handled by PageRoute barrier, but we can handle tap to close here too if needed)
         Positioned.fill(
           child: GestureDetector(
             onTap: () => Navigator.pop(context),
-            child: Container(color: Colors.transparent),
+            behavior: HitTestBehavior.opaque,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 3, sigmaY: 3),
+              child: const SizedBox.expand(),
+            ),
           ),
         ),
-
         Positioned(
           top: top,
           left: left,
           child: Material(
             color: Colors.transparent,
-            child:
+            child: Column(
+              crossAxisAlignment:
+                  isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildReactionsPill(context, theme, isDark),
+                const SizedBox(height: 8),
                 Container(
-                      width: 200,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).cardColor,
-                        borderRadius: BorderRadius.circular(16),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.2),
-                            blurRadius: 20,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
+                  width: menuWidth,
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF1A222C).withValues(alpha: 0.96)
+                        : Colors.white.withValues(alpha: 0.97),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: theme.colorScheme.outlineVariant.withValues(
+                        alpha: isDark ? 0.25 : 0.45,
                       ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // Reactions Section
-                              _buildReactionsBar(context),
-                              const Divider(height: 1),
-                              // Actions
-                              _buildActionItem(
-                                context,
-                                icon: Icons.reply_rounded,
-                                label: 'الرد على الرسالة',
-                                onTap: onReply,
-                              ),
-                              if (message.type == 'text')
-                                _buildActionItem(
-                                  context,
-                                  icon: Icons.copy_rounded,
-                                  label: 'نسخ النص',
-                                  onTap: () {
-                                    Clipboard.setData(
-                                      ClipboardData(text: message.text),
-                                    );
-                                    Navigator.pop(context);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('تم نسخ النص'),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              if (message.type == 'image' ||
-                                  message.type == 'audio' ||
-                                  message.type == 'file')
-                                _buildActionItem(
-                                  context,
-                                  icon: Icons.save_alt_rounded,
-                                  label: message.type == 'image'
-                                      ? 'حفظ الصورة'
-                                      : (message.type == 'audio' ? 'حفظ الملف الصوتي' : 'حفظ الملف'),
-                                  onTap: () {
-                                    if (onSave != null) {
-                                      onSave!();
-                                      // Navigator.pop(context); // REMOVED: Managed by _buildActionItem
-                                    }
-                                  },
-                                ),
-                              if (isMe && message.type == 'text')
-                                _buildActionItem(
-                                  context,
-                                  icon: Icons.edit_rounded,
-                                  label: 'تعديل الرسالة',
-                                  onTap: () {
-                                    if (onEdit != null) {
-                                      onEdit!(); // This sets state in parent
-                                      // Navigator.pop(context); // REMOVED: Managed by _buildActionItem
-                                    }
-                                  },
-                                ),
-                                const Divider(height: 1),
-                              if (onTestDeleteLocal != null)
-                                _buildActionItem(
-                                  context,
-                                  icon: Icons.bug_report_rounded,
-                                  label: 'حذف الملف محلياً (للتجربة)',
-                                  color: Colors.orange,
-                                  onTap: onTestDeleteLocal!,
-                                ),
-                              _buildActionItem(
-                                context,
-                                icon: Icons.delete_outline_rounded,
-                                label: 'الحذف من عندي',
-                                color: Colors.red,
-                                onTap: onDeleteForMe,
-                              ),
-                              if (onDeleteForEveryone != null)
-                                _buildActionItem(
-                                  context,
-                                  icon: Icons.delete_forever_rounded,
-                                  label: 'الحذف لدى الجميع',
-                                  color: Colors.red,
-                                  onTap: onDeleteForEveryone!,
-                                ),
-                            ],
-                          ),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        blurRadius: 28,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildMessageInfoHeader(theme),
+                        Divider(
+                          height: 1,
+                          color: theme.dividerColor.withValues(alpha: 0.12),
                         ),
-                      ),
-                    )
-                    .animate()
-                    .scale(
-                      duration: 200.ms,
-                      curve: Curves.easeOutBack,
-                      alignment: isMe ? Alignment.topRight : Alignment.topLeft,
-                    )
-                    .fadeIn(duration: 150.ms),
+                        _buildActionItem(
+                          context,
+                          icon: Icons.reply_rounded,
+                          label: 'الرد على الرسالة',
+                          onTap: onReply,
+                        ),
+                        if (message.type == 'text' &&
+                            message.text.trim().isNotEmpty)
+                          _buildActionItem(
+                            context,
+                            icon: Icons.content_copy_rounded,
+                            label: 'نسخ النص',
+                            onTap: () {
+                              Clipboard.setData(
+                                ClipboardData(text: message.text),
+                              );
+                              HapticFeedback.lightImpact();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('تم نسخ النص إلى الحافظة'),
+                                  duration: Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                          ),
+                        if (isMe && message.type == 'text')
+                          _buildActionItem(
+                            context,
+                            icon: Icons.edit_outlined,
+                            label: 'تعديل الرسالة',
+                            onTap: () => onEdit?.call(),
+                          ),
+                        if (message.type == 'image' ||
+                            message.type == 'audio' ||
+                            message.type == 'voice' ||
+                            message.type == 'file')
+                          _buildActionItem(
+                            context,
+                            icon: Icons.download_rounded,
+                            label: message.type == 'image'
+                                ? 'حفظ الصورة في المعرض'
+                                : (message.type == 'audio' ||
+                                          message.type == 'voice'
+                                      ? 'حفظ المقطع الصوتي'
+                                      : 'حفظ الملف في الجهاز'),
+                            onTap: () => onSave?.call(),
+                          ),
+                        Divider(
+                          height: 1,
+                          color: theme.dividerColor.withValues(alpha: 0.12),
+                        ),
+                        if (onTestDeleteLocal != null)
+                          _buildActionItem(
+                            context,
+                            icon: Icons.cleaning_services_outlined,
+                            label: 'إزالة النسخة المحلية فقط',
+                            color: Colors.amber.shade700,
+                            onTap: onTestDeleteLocal!,
+                          ),
+                        _buildActionItem(
+                          context,
+                          icon: Icons.delete_outline_rounded,
+                          label: 'الحذف من جهازي',
+                          color: theme.colorScheme.error,
+                          onTap: onDeleteForMe,
+                        ),
+                        if (onDeleteForEveryone != null)
+                          _buildActionItem(
+                            context,
+                            icon: Icons.delete_forever_rounded,
+                            label: 'الحذف لدى الجميع',
+                            color: theme.colorScheme.error,
+                            onTap: onDeleteForEveryone!,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            )
+                .animate()
+                .scale(
+                  begin: const Offset(0.92, 0.92),
+                  end: const Offset(1, 1),
+                  duration: 180.ms,
+                  curve: Curves.easeOutCubic,
+                  alignment: isMe ? Alignment.topRight : Alignment.topLeft,
+                )
+                .fadeIn(duration: 140.ms),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildReactionsBar(BuildContext context) {
-    final reactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+  Widget _buildMessageInfoHeader(ThemeData theme) {
+    final timeStr = intl.DateFormat('hh:mm a').format(message.timestamp);
+    String statusText = 'مشفرة طرفياً';
+    IconData statusIcon = Icons.lock_outline_rounded;
+
+    if (isMe) {
+      if (message.status == MessageStatus.read || message.isRead) {
+        statusText = 'تمت القراءة • $timeStr';
+        statusIcon = Icons.done_all_rounded;
+      } else if (message.status == MessageStatus.delivered) {
+        statusText = 'تم الاستلام • $timeStr';
+        statusIcon = Icons.done_all_rounded;
+      } else if (message.status == MessageStatus.sent) {
+        statusText = 'تم الإرسال • $timeStr';
+        statusIcon = Icons.check_rounded;
+      } else {
+        statusText = timeStr;
+      }
+    } else {
+      statusText = 'وصلت الساعة $timeStr';
+    }
+
     return Container(
-      height: 55,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      child: Row(
+        children: [
+          Icon(
+            statusIcon,
+            size: 14,
+            color: (message.status == MessageStatus.read || message.isRead)
+                ? theme.colorScheme.primary
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              statusText,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (message.isEdited)
+            Text(
+              'معدّلة',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontSize: 10,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReactionsPill(
+    BuildContext context,
+    ThemeData theme,
+    bool isDark,
+  ) {
+    const reactions = ['❤️', '👍', '😂', '😮', '😢', '🙏', '🔥'];
+    final myUid = message.senderId; // Used only for visual highlight if present
+    return Container(
+      height: 48,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      color: Theme.of(context).scaffoldBackgroundColor.withOpacity(0.5),
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: reactions.length,
-        itemBuilder: (context, index) {
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF1A222C).withValues(alpha: 0.96)
+            : Colors.white.withValues(alpha: 0.97),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(
+            alpha: isDark ? 0.25 : 0.45,
+          ),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.16),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(reactions.length, (index) {
           final emoji = reactions[index];
+          final reactionsMap = message.reactions;
+          final isSelected =
+              reactionsMap != null &&
+              reactionsMap.values.contains(emoji) &&
+              reactionsMap.containsKey(myUid);
           return GestureDetector(
             onTap: () {
+              HapticFeedback.selectionClick();
               Navigator.pop(context);
               onReaction(emoji);
             },
             child: Container(
-              width: 38,
-              height: 38,
-              margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              width: 34,
+              height: 34,
+              margin: const EdgeInsets.symmetric(horizontal: 2),
               decoration: BoxDecoration(
-                color: Theme.of(context).cardColor,
+                color: isSelected
+                    ? theme.colorScheme.primary.withValues(alpha: 0.16)
+                    : Colors.transparent,
                 shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
-                    blurRadius: 2,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
               ),
               alignment: Alignment.center,
               child: Text(emoji, style: const TextStyle(fontSize: 20)),
-            ).animate().scale(delay: (index * 30).ms, duration: 200.ms),
+            ),
           );
-        },
+        }),
       ),
     );
   }
@@ -278,26 +367,26 @@ class MessageContextMenu extends StatelessWidget {
     Color? color,
   }) {
     final theme = Theme.of(context);
-    final textColor = color ?? theme.textTheme.bodyMedium?.color;
+    final itemColor = color ?? theme.colorScheme.onSurface;
 
     return InkWell(
       onTap: () {
-        Navigator.pop(context); // Close menu first
+        Navigator.pop(context);
         onTap();
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
-            Icon(icon, size: 20, color: textColor),
+            Icon(icon, size: 19, color: itemColor.withValues(alpha: 0.88)),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 label,
-                style: TextStyle(
-                  color: textColor,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: itemColor,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),

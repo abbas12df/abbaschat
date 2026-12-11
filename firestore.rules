@@ -1,5 +1,136 @@
 rules_version = '2';
 
+// ============================================================================
+// Assumed Data Model
+// ============================================================================
+//
+// Collection: users/{userId}
+//   - uid: string (optional on legacy, immutable if present, == userId)
+//   - email: string | null (optional, <= 254 chars)
+//   - displayName: string (required, 1..100 chars)
+//   - username: string | null (optional, 1..50 chars)
+//   - bio: string | null (optional, <= 500 chars)
+//   - phoneNumber: string | null (optional, <= 30 chars)
+//   - photoURL: string | null (optional, <= 900000 chars for URL or base64)
+//   - profilePick: string | null (optional, <= 900000 chars for base64)
+//   - isOnline: bool (optional)
+//   - lastSeen: timestamp | null (optional)
+//   - createdAt: timestamp | null (optional, immutable if present)
+//   - fcmToken: string | null (optional, <= 500 chars)
+//   - contacts: list<string> (optional, <= 2000 items)
+//   - blockedUsers: list<string> (optional, <= 1000 items)
+//   - isBanned: bool (optional, admin-only write)
+//   - banReason: string | null (optional, <= 500 chars, admin-only write)
+//   - bannedAt: int | null (optional, admin-only write)
+//
+// Collection: app_config/{docId}
+//   - maintenanceMode: bool (required)
+//   - registrationEnabled: bool (required)
+//   - messagingEnabled: bool (required)
+//   - maintenanceMessage: string (required, <= 1000 chars)
+//   - minAppVersion: string (required, <= 50 chars)
+//   - updatedAt: timestamp | null (optional)
+//   - updatedBy: string | null (optional, <= 254 chars)
+//
+// Collection: security_events/{eventId}
+//   - reporterUid: string (required, == request.auth.uid on create, immutable)
+//   - type: string (required, 1..64 chars)
+//   - severity: string (required, in ['low', 'medium', 'high', 'critical'])
+//   - details: string (optional, <= 500 chars)
+//   - outcome: string | null (optional, <= 64 chars)
+//   - mitigation: string | null (optional, <= 500 chars)
+//   - targetUid: string | null (optional, <= 128 chars)
+//   - createdAt: timestamp | int | null (optional)
+//   - timestamp: timestamp | int | null (optional)
+//   - resolved: bool (optional, false on create)
+//   - resolvedAt: timestamp | int | null (optional)
+//   - resolvedBy: string | null (optional, <= 254 chars)
+//
+// Collection: admin_audit_logs/{logId}
+//   - adminEmail: string (required, == request.auth.token.email, == 'abbbaswr1@gmail.com')
+//   - adminUid: string (required, == request.auth.uid)
+//   - action: string (required, 1..128 chars)
+//   - details: string | null (optional, <= 1000 chars)
+//   - targetUid: string | null (optional, <= 128 chars)
+//   - metadata: map (optional)
+//   - timestamp: timestamp | int | null (optional)
+//   - createdAt: timestamp | int | null (optional)
+//   - immutability: strictly append-only; update and delete are false
+//
+// Subcollection: users/{userId}/sync_requests/{docId}
+//   - id: string (required, 1..128 chars)
+//   - requesterId: string (required, == request.auth.uid)
+//   - requesterPublicKey: string (required, 1..10000 chars)
+//   - timestamp: int (required, > 0)
+//   - lastKnownMessageId: string | null (optional, <= 128 chars)
+//   - clearedAt: int | null (optional, >= 0)
+//   - deletedIds: list (optional, <= 1000 items)
+//   - completeIds: list (optional, <= 1000 items)
+//
+// Subcollection: users/{userId}/sync_inbox/{docId}
+//   - senderId: string (required, == request.auth.uid)
+//   - timestamp: int (required, > 0)
+//   - sync_bundle_json: string (optional, <= 950000 chars)
+//   - messages: list (optional, <= 1000 items)
+//   - senderPublicKey: string | null (optional, <= 10000 chars)
+//
+// Subcollection: users/{userId}/active_chats/{peerId}
+//   - last_updated: int (required, > 0)
+//
+// Subcollection: users/{userId}/devices/{deviceId}
+//   - deviceId: string | null (optional, == deviceId, immutable if present)
+//   - deviceName: string (required, 1..100 chars)
+//   - osVersion: string | null (optional, <= 100 chars)
+//   - platform: string | null (optional, <= 50 chars)
+//   - appVersion: string | null (optional, <= 50 chars)
+//   - lastActive: timestamp | int | null (optional)
+//   - fcmToken: string | null (optional, <= 500 chars)
+//   - isRevoked: bool (optional, owner create must be false, admin-only update)
+//   - wipeRequested: bool (optional, owner create must be false, admin-only update)
+//   - createdAt: timestamp | int | null (optional, immutable if present)
+//   - updatedAt: timestamp | int | null (optional)
+//   - revokedAt: timestamp | int | null (optional, admin-only write)
+//   - wipedAt: timestamp | int | null (optional, admin-only write)
+//   - revokedReason: string | null (optional, <= 500 chars, admin-only write)
+//
+// Collection: chats/{chatId} (legacy direct chats)
+//   - participants: list<string> (required, >= 2 on create, >= 1 on update, <= 50)
+//   - lastMessage: string | null (optional, <= 2000 chars)
+//   - lastMessageTime / updatedAt / createdAt: timestamp | int (optional)
+//   - typingStatus/{userId}: { isTyping: bool, timestamp/updatedAt: timestamp | int }
+//   - messages/{messageId}: Message fields; non-senders may only update receipt fields
+//
+// Collection: group_chats/{groupId}
+//   - id: string (optional/required, == groupId, immutable if present)
+//   - participants: list<string> (required, 1..500 items)
+//   - admins: list<string> (required, 1..100 items on create and admin update)
+//   - groupName: string (required, 1..100 chars)
+//   - groupIcon: string | null (optional, <= 900000 chars)
+//   - description: string | null (optional, <= 1000 chars)
+//   - isPublic: bool (required)
+//   - onlyAdminsCanPost: bool (optional)
+//   - createdBy: string (required on create, == request.auth.uid, immutable)
+//   - adminPermissions: map (optional, <= 100 entries)
+//   - groupHandle: string | null (optional, <= 30 chars)
+//   - isRemoteProtectionEnforced: bool (optional)
+//   - createdAt: timestamp (optional, immutable if present)
+//   - messages/{messageId}: Message fields; senderId == auth.uid on create, immutable on update
+//
+// Collection: group_handles/{handleId}
+//   - roomId: string (required, 1..128 chars)
+//   - updatedAt: timestamp (optional)
+//   - createdAt: timestamp (optional)
+//
+// Collection: public_groups/{groupId}
+//   - id: string (required, == groupId)
+//   - name: string (required, 1..100 chars)
+//   - description: string | null (optional, <= 1000 chars)
+//   - icon: string | null (optional, <= 900000 chars)
+//   - membersCount: int (optional, 0..10000)
+//   - createdBy: string (optional, 1..128 chars)
+//   - createdAt / updatedAt: timestamp (optional)
+// ============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -11,17 +142,67 @@ service cloud.firestore {
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
-    
+
+    function isAdminUser() {
+      return isAuthenticated()
+        && request.auth.token.email == 'abbbaswr1@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidOptionalStringOrNull(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalTimestampOrNull(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxSize);
+    }
+
     function isParticipant(res) {
-      return request.auth.uid in res.data.participants;
+      return res.data.participants is list && request.auth.uid in res.data.participants;
     }
-    
+
     function isAdmin(res) {
-      return request.auth.uid in res.data.admins;
+      return res.data.admins is list && request.auth.uid in res.data.admins;
     }
-    
+
     function isCreator(res) {
       return request.auth.uid == res.data.createdBy;
+    }
+
+    function chatExists(chatId) {
+      return exists(/databases/$(database)/documents/chats/$(chatId));
+    }
+
+    function getChat(chatId) {
+      return get(/databases/$(database)/documents/chats/$(chatId));
+    }
+
+    function groupExists(groupId) {
+      return exists(/databases/$(database)/documents/group_chats/$(groupId));
+    }
+
+    function getGroup(groupId) {
+      return get(/databases/$(database)/documents/group_chats/$(groupId));
     }
 
     // Ensures user only modifies participants and/or admins
@@ -35,9 +216,11 @@ service cloud.firestore {
     function isSelfLeave(res, req) {
       let oldParticipants = res.data.participants;
       let newParticipants = req.data.participants;
-      
+
       let isRemovingSelfParticipant = (
-        (request.auth.uid in oldParticipants) && // MUST VERIFY
+        oldParticipants is list &&
+        newParticipants is list &&
+        (request.auth.uid in oldParticipants) &&
         newParticipants.size() == oldParticipants.size() - 1 &&
         newParticipants.hasOnly(oldParticipants) &&
         !(request.auth.uid in newParticipants)
@@ -46,11 +229,13 @@ service cloud.firestore {
       let oldAdmins = res.data.get('admins', []);
       let newAdmins = req.data.get('admins', []);
       let diff = req.data.diff(res.data);
-      
-      let isAdminChangeValid = 
-        (!('admins' in diff.affectedKeys())) || 
-        ( 
-          (request.auth.uid in oldAdmins) && // MUST VERIFY
+
+      let isAdminChangeValid =
+        (!('admins' in diff.affectedKeys())) ||
+        (
+          oldAdmins is list &&
+          newAdmins is list &&
+          (request.auth.uid in oldAdmins) &&
           newAdmins.size() == oldAdmins.size() - 1 &&
           newAdmins.hasOnly(oldAdmins) &&
           !(request.auth.uid in newAdmins)
@@ -63,16 +248,18 @@ service cloud.firestore {
     function isPublicJoin(res, req) {
       let oldParticipants = res.data.participants;
       let newParticipants = req.data.participants;
-      
+
       let isAddingSelfParticipant = (
+        oldParticipants is list &&
+        newParticipants is list &&
         newParticipants.size() == oldParticipants.size() + 1 &&
-        oldParticipants.hasOnly(newParticipants) && 
-        (request.auth.uid in newParticipants) && 
+        oldParticipants.hasOnly(newParticipants) &&
+        (request.auth.uid in newParticipants) &&
         !(request.auth.uid in oldParticipants)
       );
 
       let diff = req.data.diff(res.data);
-      let noAdminChange = !('admins' in diff.affectedKeys()); 
+      let noAdminChange = !('admins' in diff.affectedKeys());
 
       return isAddingSelfParticipant && noAdminChange;
     }
@@ -80,126 +267,504 @@ service cloud.firestore {
     // Validates a normal Admin update (e.g. changing name, adding members, promoting admins)
     function isAdminUpdate(res, req) {
       let admin = isAdmin(res);
-      // createdBy must NEVER be changed by anyone
       let createdByUnchanged = req.data.get('createdBy', '') == res.data.get('createdBy', '');
-      return admin && createdByUnchanged;
+      let idUnchanged = !('id' in res.data) || req.data.get('id', '') == res.data.get('id', '');
+      let createdAtUnchanged = !('createdAt' in res.data) || req.data.get('createdAt', null) == res.data.get('createdAt', null);
+      let validAdmins = req.data.admins is list && req.data.admins.size() >= 1 && req.data.admins.size() <= 100;
+      let validParticipants = req.data.participants is list && req.data.participants.size() >= 1 && req.data.participants.size() <= 500;
+      return admin && createdByUnchanged && idUnchanged && createdAtUnchanged && validAdmins && validParticipants;
+    }
+
+    // --- DOMAIN VALIDATORS ---
+    function isValidUser(data, userId) {
+      return hasOnlyAllowedFields([
+               'uid', 'email', 'displayName', 'username', 'bio', 'phoneNumber',
+               'photoURL', 'profilePick', 'isOnline', 'lastSeen', 'createdAt',
+               'fcmToken', 'contacts', 'blockedUsers',
+               'isBanned', 'banReason', 'bannedAt'
+             ]) &&
+             (!('uid' in data) || (data.uid is string && data.uid == userId)) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             isValidOptionalStringOrNull(data, 'email', 0, 254) &&
+             isValidOptionalStringOrNull(data, 'username', 1, 50) &&
+             isValidOptionalStringOrNull(data, 'bio', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'phoneNumber', 0, 30) &&
+             isValidOptionalStringOrNull(data, 'photoURL', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'profilePick', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'fcmToken', 0, 500) &&
+             isValidOptionalBool(data, 'isOnline') &&
+             isValidOptionalTimestampOrNull(data, 'lastSeen') &&
+             isValidOptionalTimestampOrNull(data, 'createdAt') &&
+             isValidOptionalList(data, 'contacts', 2000) &&
+             isValidOptionalList(data, 'blockedUsers', 1000) &&
+             isValidOptionalBool(data, 'isBanned') &&
+             isValidOptionalStringOrNull(data, 'banReason', 0, 500) &&
+             (!('bannedAt' in data) || data.bannedAt == null || data.bannedAt is int);
+    }
+
+    function isValidAppConfig(data) {
+      return hasOnlyAllowedFields([
+               'maintenanceMode', 'registrationEnabled', 'messagingEnabled',
+               'maintenanceMessage', 'minAppVersion', 'updatedAt', 'updatedBy'
+             ]) &&
+             hasRequiredFields([
+               'maintenanceMode', 'registrationEnabled', 'messagingEnabled',
+               'maintenanceMessage', 'minAppVersion'
+             ]) &&
+             data.maintenanceMode is bool &&
+             data.registrationEnabled is bool &&
+             data.messagingEnabled is bool &&
+             data.maintenanceMessage is string && data.maintenanceMessage.size() <= 1000 &&
+             data.minAppVersion is string && data.minAppVersion.size() <= 50 &&
+             isValidOptionalTimestampOrNull(data, 'updatedAt') &&
+             isValidOptionalStringOrNull(data, 'updatedBy', 0, 254);
+    }
+
+    function isValidSecurityEvent(data) {
+      return hasOnlyAllowedFields([
+               'reporterUid', 'type', 'severity', 'details',
+               'outcome', 'mitigation', 'targetUid',
+               'createdAt', 'timestamp', 'resolved', 'resolvedAt', 'resolvedBy'
+             ]) &&
+             hasRequiredFields(['reporterUid', 'type', 'severity']) &&
+             data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.type is string && data.type.size() > 0 && data.type.size() <= 64 &&
+             data.severity in ['low', 'medium', 'high', 'critical'] &&
+             (!('details' in data) || (data.details is string && data.details.size() <= 500)) &&
+             isValidOptionalStringOrNull(data, 'outcome', 0, 64) &&
+             isValidOptionalStringOrNull(data, 'mitigation', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'targetUid', 0, 128) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || data.createdAt is int) &&
+             (!('timestamp' in data) || data.timestamp == null || data.timestamp is timestamp || data.timestamp is int) &&
+             isValidOptionalBool(data, 'resolved') &&
+             (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp || data.resolvedAt is int) &&
+             isValidOptionalStringOrNull(data, 'resolvedBy', 0, 254);
+    }
+
+    function isValidAdminAuditLog(data) {
+      return hasOnlyAllowedFields([
+               'adminEmail', 'adminUid', 'action', 'details', 'targetUid',
+               'metadata', 'timestamp', 'createdAt'
+             ]) &&
+             hasRequiredFields(['adminEmail', 'adminUid', 'action']) &&
+             data.adminEmail is string && data.adminEmail == request.auth.token.email && data.adminEmail == 'abbbaswr1@gmail.com' &&
+             data.adminUid is string && data.adminUid == request.auth.uid &&
+             data.action is string && data.action.size() > 0 && data.action.size() <= 128 &&
+             isValidOptionalStringOrNull(data, 'details', 0, 1000) &&
+             isValidOptionalStringOrNull(data, 'targetUid', 0, 128) &&
+             (!('metadata' in data) || data.metadata is map) &&
+             (!('timestamp' in data) || data.timestamp == null || data.timestamp is timestamp || data.timestamp is int) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || data.createdAt is int);
+    }
+
+    function isValidSyncRequest(data) {
+      return hasOnlyAllowedFields([
+               'id', 'requesterId', 'requesterPublicKey', 'timestamp',
+               'lastKnownMessageId', 'clearedAt', 'deletedIds', 'completeIds'
+             ]) &&
+             hasRequiredFields(['id', 'requesterId', 'requesterPublicKey', 'timestamp']) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             data.requesterId is string && data.requesterId == request.auth.uid &&
+             data.requesterPublicKey is string && data.requesterPublicKey.size() >= 1 && data.requesterPublicKey.size() <= 10000 &&
+             data.timestamp is int && data.timestamp > 0 &&
+             isValidOptionalStringOrNull(data, 'lastKnownMessageId', 0, 128) &&
+             (!('clearedAt' in data) || data.clearedAt == null || (data.clearedAt is int && data.clearedAt >= 0)) &&
+             isValidOptionalList(data, 'deletedIds', 1000) &&
+             isValidOptionalList(data, 'completeIds', 1000);
+    }
+
+    function isValidSyncInbox(data) {
+      return hasOnlyAllowedFields(['timestamp', 'senderId', 'sync_bundle_json', 'messages', 'senderPublicKey']) &&
+             hasRequiredFields(['timestamp', 'senderId']) &&
+             data.senderId is string && data.senderId == request.auth.uid &&
+             data.timestamp is int && data.timestamp > 0 &&
+             ('sync_bundle_json' in data || 'messages' in data) &&
+             (!('sync_bundle_json' in data) || (data.sync_bundle_json is string && data.sync_bundle_json.size() <= 950000)) &&
+             (!('messages' in data) || (data.messages is list && data.messages.size() <= 1000)) &&
+             isValidOptionalStringOrNull(data, 'senderPublicKey', 0, 10000);
+    }
+
+    function isValidActiveChat(data) {
+      return hasOnlyAllowedFields(['last_updated']) &&
+             hasRequiredFields(['last_updated']) &&
+             data.last_updated is int && data.last_updated > 0;
+    }
+
+    function isValidDevice(data, deviceId) {
+      return hasOnlyAllowedFields([
+               'deviceId', 'deviceName', 'osVersion', 'platform', 'appVersion',
+               'lastActive', 'fcmToken', 'isRevoked', 'wipeRequested',
+               'createdAt', 'updatedAt', 'revokedAt', 'wipedAt', 'revokedReason'
+             ]) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId == deviceId)) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+             isValidOptionalStringOrNull(data, 'osVersion', 0, 100) &&
+             isValidOptionalStringOrNull(data, 'platform', 0, 50) &&
+             isValidOptionalStringOrNull(data, 'appVersion', 0, 50) &&
+             isValidOptionalStringOrNull(data, 'fcmToken', 0, 500) &&
+             isValidOptionalBool(data, 'isRevoked') &&
+             isValidOptionalBool(data, 'wipeRequested') &&
+             (!('lastActive' in data) || data.lastActive == null || data.lastActive is timestamp || data.lastActive is int) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || data.createdAt is int) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || data.updatedAt is int) &&
+             (!('revokedAt' in data) || data.revokedAt == null || data.revokedAt is timestamp || data.revokedAt is int) &&
+             (!('wipedAt' in data) || data.wipedAt == null || data.wipedAt is timestamp || data.wipedAt is int) &&
+             isValidOptionalStringOrNull(data, 'revokedReason', 0, 500);
+    }
+
+    function isValidDirectChat(data, minParticipants) {
+      return hasOnlyAllowedFields(['id', 'participants', 'lastMessage', 'lastMessageTime', 'lastSenderId', 'updatedAt', 'createdAt', 'unreadCount']) &&
+             hasRequiredFields(['participants']) &&
+             data.participants is list &&
+             data.participants.size() >= minParticipants &&
+             data.participants.size() <= 50 &&
+             isValidOptionalStringOrNull(data, 'id', 1, 128) &&
+             isValidOptionalStringOrNull(data, 'lastMessage', 0, 2000) &&
+             isValidOptionalStringOrNull(data, 'lastSenderId', 1, 128) &&
+             isValidOptionalTimestampOrNull(data, 'createdAt') &&
+             isValidOptionalTimestampOrNull(data, 'updatedAt') &&
+             (!('unreadCount' in data) || data.unreadCount is map || data.unreadCount is int);
+    }
+
+    function isValidMessage(data) {
+      return hasOnlyAllowedFields([
+               'id', 'senderId', 'text', 'imageUrl', 'audioUrl', 'fileUrl',
+               'fileName', 'fileSize', 'transferProgress', 'fileId', 'timestamp',
+               'isRead', 'type', 'replyToId', 'replySnapshot', 'reactions',
+               'isEdited', 'isSystemMessage', 'readBy', 'deliveredTo', 'status', 'createdAt'
+             ]) &&
+             hasRequiredFields(['senderId']) &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             isValidOptionalStringOrNull(data, 'id', 1, 128) &&
+             isValidOptionalStringOrNull(data, 'text', 0, 10000) &&
+             isValidOptionalStringOrNull(data, 'imageUrl', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'audioUrl', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'fileUrl', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'fileName', 0, 255) &&
+             isValidOptionalStringOrNull(data, 'fileId', 0, 128) &&
+             isValidOptionalStringOrNull(data, 'type', 1, 50) &&
+             isValidOptionalStringOrNull(data, 'replyToId', 0, 128) &&
+             isValidOptionalStringOrNull(data, 'status', 1, 50) &&
+             isValidOptionalBool(data, 'isRead') &&
+             isValidOptionalBool(data, 'isEdited') &&
+             isValidOptionalBool(data, 'isSystemMessage') &&
+             isValidOptionalList(data, 'readBy', 500) &&
+             isValidOptionalList(data, 'deliveredTo', 500) &&
+             (!('fileSize' in data) || data.fileSize == null || (data.fileSize is int && data.fileSize >= 0)) &&
+             (!('transferProgress' in data) || data.transferProgress == null || data.transferProgress is number) &&
+             (!('replySnapshot' in data) || data.replySnapshot == null || data.replySnapshot is map) &&
+             (!('reactions' in data) || data.reactions == null || (data.reactions is map && data.reactions.size() <= 500));
+    }
+
+    function isValidTypingStatus(data) {
+      return hasOnlyAllowedFields(['isTyping', 'timestamp', 'updatedAt']) &&
+             (!('isTyping' in data) || data.isTyping is bool) &&
+             (!('timestamp' in data) || data.timestamp is timestamp || data.timestamp is int) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is int);
+    }
+
+    function isValidGroupChat(data, groupId) {
+      return hasOnlyAllowedFields([
+               'id', 'participants', 'admins', 'groupName', 'groupIcon',
+               'description', 'isPublic', 'onlyAdminsCanPost', 'createdBy',
+               'adminPermissions', 'createdAt', 'groupHandle', 'isRemoteProtectionEnforced'
+             ]) &&
+             hasRequiredFields(['participants', 'admins', 'groupName', 'isPublic']) &&
+             (!('id' in data) || (data.id is string && data.id == groupId)) &&
+             data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 500 &&
+             data.admins is list && data.admins.size() <= 100 &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 100 &&
+             data.isPublic is bool &&
+             isValidOptionalStringOrNull(data, 'groupIcon', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'description', 0, 1000) &&
+             isValidOptionalStringOrNull(data, 'groupHandle', 0, 30) &&
+             isValidOptionalStringOrNull(data, 'createdBy', 1, 128) &&
+             isValidOptionalBool(data, 'onlyAdminsCanPost') &&
+             isValidOptionalBool(data, 'isRemoteProtectionEnforced') &&
+             isValidOptionalTimestampOrNull(data, 'createdAt') &&
+             (!('adminPermissions' in data) || data.adminPermissions == null || (data.adminPermissions is map && data.adminPermissions.size() <= 100));
+    }
+
+    function isValidGroupHandle(data) {
+      return hasOnlyAllowedFields(['roomId', 'updatedAt', 'createdAt']) &&
+             hasRequiredFields(['roomId']) &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             isValidOptionalTimestampOrNull(data, 'updatedAt') &&
+             isValidOptionalTimestampOrNull(data, 'createdAt');
+    }
+
+    function isValidPublicGroup(data, groupId) {
+      return hasOnlyAllowedFields(['id', 'name', 'description', 'icon', 'createdAt', 'updatedAt', 'membersCount', 'createdBy']) &&
+             hasRequiredFields(['id', 'name']) &&
+             data.id is string && data.id == groupId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isValidOptionalStringOrNull(data, 'description', 0, 1000) &&
+             isValidOptionalStringOrNull(data, 'icon', 0, 900000) &&
+             isValidOptionalStringOrNull(data, 'createdBy', 1, 128) &&
+             isValidOptionalTimestampOrNull(data, 'createdAt') &&
+             isValidOptionalTimestampOrNull(data, 'updatedAt') &&
+             (!('membersCount' in data) || (data.membersCount is int && data.membersCount >= 0 && data.membersCount <= 10000));
     }
 
 
+    // --- APP CONFIG & SECURITY TELEMETRY ---
+    match /app_config/{docId} {
+      allow read: if true;
+      allow create, update: if isAdminUser() && isValidAppConfig(request.resource.data);
+      allow delete: if isAdminUser();
+    }
+
+    match /security_events/{eventId} {
+      allow create: if isAuthenticated() &&
+                       request.resource.data.reporterUid == request.auth.uid &&
+                       isValidSecurityEvent(request.resource.data) &&
+                       (!('resolved' in request.resource.data) || request.resource.data.resolved == false);
+      allow read, delete: if isAdminUser();
+      allow update: if isAdminUser() &&
+                       isValidSecurityEvent(request.resource.data) &&
+                       request.resource.data.reporterUid == resource.data.reporterUid;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdminUser();
+      allow create: if isAdminUser() && isValidAdminAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
     // --- USERS & DIRECT CHATS ---
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isOwner(userId);
-      allow update: if isOwner(userId);
-      allow delete: if isOwner(userId);
+      allow read: if isAuthenticated() || isAdminUser();
+      allow create: if isOwner(userId) &&
+                       isValidUser(request.resource.data, userId) &&
+                       !request.resource.data.keys().hasAny(['isBanned', 'bannedAt', 'banReason']);
+      allow update: if (
+                         (
+                           isOwner(userId) &&
+                           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isBanned', 'bannedAt', 'banReason'])
+                         ) ||
+                         isAdminUser()
+                       ) &&
+                       isValidUser(request.resource.data, userId) &&
+                       (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid) &&
+                       (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+      allow delete: if isOwner(userId) || isAdminUser();
 
       match /sync_requests/{docId} {
-        allow create: if isAuthenticated() && request.resource.data.requesterId == request.auth.uid;
+        allow create: if isAuthenticated() && isValidSyncRequest(request.resource.data);
         allow read, delete: if isOwner(userId);
+        allow update: if false;
       }
 
       match /sync_inbox/{docId} {
-        allow create: if isAuthenticated() && request.resource.data.senderId == request.auth.uid;
+        allow create: if isAuthenticated() && isValidSyncInbox(request.resource.data);
         allow read, delete: if isOwner(userId);
+        allow update: if false;
       }
 
       match /active_chats/{peerId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidActiveChat(request.resource.data);
+      }
+
+      match /devices/{deviceId} {
+        allow read: if isOwner(userId) || isAdminUser();
+
+        allow create: if (
+                         (
+                           isOwner(userId) &&
+                           (!('isRevoked' in request.resource.data) || request.resource.data.isRevoked == false) &&
+                           (!('wipeRequested' in request.resource.data) || request.resource.data.wipeRequested == false) &&
+                           !request.resource.data.keys().hasAny(['revokedAt', 'wipedAt', 'revokedReason'])
+                         ) ||
+                         isAdminUser()
+                       ) &&
+                       isValidDevice(request.resource.data, deviceId);
+
+        allow update: if (
+                         (
+                           isOwner(userId) &&
+                           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                             'isRevoked', 'wipeRequested', 'revokedAt', 'wipedAt', 'revokedReason'
+                           ])
+                         ) ||
+                         isAdminUser()
+                       ) &&
+                       isValidDevice(request.resource.data, deviceId) &&
+                       (!('deviceId' in resource.data) || request.resource.data.deviceId == resource.data.deviceId) &&
+                       (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+
+        allow delete: if isOwner(userId) || isAdminUser();
       }
     }
 
     match /chats/{chatId} {
-      allow read: if isAuthenticated() &&
-        request.auth.uid in resource.data.participants;
+      allow read: if isAuthenticated() && isParticipant(resource);
 
       allow create: if isAuthenticated() &&
-        request.auth.uid in request.resource.data.participants;
+                       isValidDirectChat(request.resource.data, 2) &&
+                       request.auth.uid in request.resource.data.participants;
 
       allow update: if isAuthenticated() &&
-        request.auth.uid in resource.data.participants;
+                       isParticipant(resource) &&
+                       isValidDirectChat(request.resource.data, 1) &&
+                       (
+                         request.resource.data.participants == resource.data.participants ||
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants']) &&
+                           isSelfLeave(resource, request.resource)
+                         )
+                       );
 
-      allow delete: if isAuthenticated() &&
-        request.auth.uid in resource.data.participants;
+      allow delete: if false;
 
       match /messages/{messageId} {
-        allow read, update: if isAuthenticated() &&
-          request.auth.uid in
-          get(/databases/$(database)/documents/chats/$(chatId))
-            .data.participants;
+        allow read: if isAuthenticated() &&
+                       chatExists(chatId) &&
+                       isParticipant(getChat(chatId));
 
         allow create: if isAuthenticated() &&
-          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
-          request.auth.uid == request.resource.data.senderId;
+                         chatExists(chatId) &&
+                         isParticipant(getChat(chatId)) &&
+                         request.resource.data.senderId == request.auth.uid &&
+                         isValidMessage(request.resource.data);
+
+        allow update: if isAuthenticated() &&
+                         chatExists(chatId) &&
+                         isParticipant(getChat(chatId)) &&
+                         request.resource.data.senderId == resource.data.senderId &&
+                         isValidMessage(request.resource.data) &&
+                         (
+                           request.auth.uid == resource.data.senderId ||
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readBy', 'deliveredTo', 'status'])
+                         );
 
         allow delete: if isAuthenticated() &&
-          request.auth.uid == resource.data.senderId;
+                         chatExists(chatId) &&
+                         isParticipant(getChat(chatId)) &&
+                         resource.data.senderId == request.auth.uid;
       }
 
       match /typingStatus/{userId} {
-        allow read, write: if isAuthenticated() &&
-          request.auth.uid in
-          get(/databases/$(database)/documents/chats/$(chatId))
-            .data.participants;
+        allow read: if isAuthenticated() &&
+                       chatExists(chatId) &&
+                       isParticipant(getChat(chatId));
+
+        allow create, update: if isOwner(userId) &&
+                                 chatExists(chatId) &&
+                                 isParticipant(getChat(chatId)) &&
+                                 isValidTypingStatus(request.resource.data);
+
+        allow delete: if isOwner(userId) &&
+                         chatExists(chatId) &&
+                         isParticipant(getChat(chatId));
       }
     }
 
 
     // --- GROUP CHATS ---
     match /group_chats/{groupId} {
-      allow read: if isAuthenticated() && (isParticipant(resource) || resource.data.isPublic == true);
-      
-      allow create: if isAuthenticated() 
-                    && request.resource.data.createdBy == request.auth.uid
-                    && request.resource.data.admins == [request.auth.uid]
-                    && request.auth.uid in request.resource.data.participants;
-                    
-      allow update: if isAuthenticated() && (
-                      (isAdminUpdate(resource, request.resource)) ||
-                      (isOnlyModifyingSelfPresence(resource, request.resource) && isSelfLeave(resource, request.resource)) ||
-                      (resource.data.isPublic == true && isOnlyModifyingSelfPresence(resource, request.resource) && isPublicJoin(resource, request.resource))
-                    );
-                    
-      allow delete: if isAuthenticated() && isCreator(resource);
-      
+      allow read: if isAuthenticated() && (isParticipant(resource) || resource.data.isPublic == true || isAdminUser());
+
+      allow create: if isAuthenticated() &&
+                       isValidGroupChat(request.resource.data, groupId) &&
+                       request.resource.data.createdBy == request.auth.uid &&
+                       request.resource.data.admins == [request.auth.uid] &&
+                       request.auth.uid in request.resource.data.participants;
+
+      allow update: if isAuthenticated() &&
+                       isValidGroupChat(request.resource.data, groupId) &&
+                       (
+                         isAdminUser() ||
+                         isAdminUpdate(resource, request.resource) ||
+                         (isOnlyModifyingSelfPresence(resource, request.resource) && isSelfLeave(resource, request.resource)) ||
+                         (resource.data.isPublic == true && isOnlyModifyingSelfPresence(resource, request.resource) && isPublicJoin(resource, request.resource))
+                       );
+
+      allow delete: if isAuthenticated() && (isCreator(resource) || isAdminUser());
+
       match /messages/{messageId} {
-        // Any participant can read messages, or create if senderId == auth.uid
-        allow read: if isAuthenticated() && 
-          request.auth.uid in get(/databases/$(database)/documents/group_chats/$(groupId)).data.participants;
-          
-        allow create: if isAuthenticated() && 
-          request.auth.uid in get(/databases/$(database)/documents/group_chats/$(groupId)).data.participants &&
-          request.resource.data.senderId == request.auth.uid;
-          
-        allow update, delete: if isAuthenticated() && 
-          request.auth.uid in get(/databases/$(database)/documents/group_chats/$(groupId)).data.participants &&
-          resource.data.senderId == request.auth.uid;
+        allow read: if isAuthenticated() &&
+                       groupExists(groupId) &&
+                       isParticipant(getGroup(groupId));
+
+        allow create: if isAuthenticated() &&
+                         groupExists(groupId) &&
+                         isParticipant(getGroup(groupId)) &&
+                         request.resource.data.senderId == request.auth.uid &&
+                         isValidMessage(request.resource.data);
+
+        allow update: if isAuthenticated() &&
+                         groupExists(groupId) &&
+                         isParticipant(getGroup(groupId)) &&
+                         resource.data.senderId == request.auth.uid &&
+                         request.resource.data.senderId == resource.data.senderId &&
+                         isValidMessage(request.resource.data);
+
+        allow delete: if isAuthenticated() &&
+                         groupExists(groupId) &&
+                         isParticipant(getGroup(groupId)) &&
+                         resource.data.senderId == request.auth.uid;
       }
     }
 
     // --- GROUP HANDLES ---
     match /group_handles/{handleId} {
-      allow read: if isAuthenticated();
-      
+      allow read: if isAuthenticated() || isAdminUser();
+
       // CREATE: Must be an admin of the target roomId
-      allow create: if isAuthenticated() 
-                    && request.auth.uid in get(/databases/$(database)/documents/group_chats/$(request.resource.data.roomId)).data.admins;
-                    
-      // UPDATE: Must be admin of both the OLD group (prevent stealing) and the NEW group
-      allow update: if isAuthenticated() 
-                    && request.auth.uid in get(/databases/$(database)/documents/group_chats/$(resource.data.roomId)).data.admins
-                    && request.auth.uid in get(/databases/$(database)/documents/group_chats/$(request.resource.data.roomId)).data.admins;
-                    
-      // DELETE: Must be admin of the group owning the handle
-      allow delete: if isAuthenticated() 
-                    && request.auth.uid in get(/databases/$(database)/documents/group_chats/$(resource.data.roomId)).data.admins;
+      allow create: if isAuthenticated() &&
+                       isValidGroupHandle(request.resource.data) &&
+                       groupExists(request.resource.data.roomId) &&
+                       request.auth.uid in getGroup(request.resource.data.roomId).data.admins;
+
+      // UPDATE: Must be admin of both the OLD group (prevent stealing) and the NEW group, or platform admin
+      allow update: if isAuthenticated() &&
+                       isValidGroupHandle(request.resource.data) &&
+                       (
+                         isAdminUser() ||
+                         (
+                           resource.data.roomId is string &&
+                           groupExists(resource.data.roomId) &&
+                           request.auth.uid in getGroup(resource.data.roomId).data.admins &&
+                           groupExists(request.resource.data.roomId) &&
+                           request.auth.uid in getGroup(request.resource.data.roomId).data.admins
+                         )
+                       );
+
+      // DELETE: Must be admin of the group owning the handle, or platform admin
+      allow delete: if isAuthenticated() &&
+                       (
+                         isAdminUser() ||
+                         (
+                           resource.data.roomId is string &&
+                           groupExists(resource.data.roomId) &&
+                           request.auth.uid in getGroup(resource.data.roomId).data.admins
+                         )
+                       );
     }
 
     // --- PUBLIC GROUPS ---
     match /public_groups/{groupId} {
-      allow read: if isAuthenticated();
+      allow read: if isAuthenticated() || isAdminUser();
+
       // The document ID in public_groups matches the groupId. User must be admin in group_chats.
-      allow create, update, delete: if isAuthenticated() && 
-        request.auth.uid in get(/databases/$(database)/documents/group_chats/$(groupId)).data.admins;
+      allow create: if isAuthenticated() &&
+                       isValidPublicGroup(request.resource.data, groupId) &&
+                       groupExists(groupId) &&
+                       request.auth.uid in getGroup(groupId).data.admins;
+
+      allow update: if isAuthenticated() &&
+                       isValidPublicGroup(request.resource.data, groupId) &&
+                       (
+                         isAdminUser() ||
+                         (groupExists(groupId) && request.auth.uid in getGroup(groupId).data.admins)
+                       );
+
+      allow delete: if isAuthenticated() &&
+                       (
+                         isAdminUser() ||
+                         (groupExists(groupId) && request.auth.uid in getGroup(groupId).data.admins)
+                       );
     }
 
     match /{document=**} {

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../utils/app_logger.dart';
 
 final biometricServiceProvider = Provider<BiometricService>((ref) {
   return BiometricService();
@@ -48,7 +49,7 @@ class BiometricService {
         ),
       );
     } on PlatformException catch (e) {
-      print('Auth Error: $e');
+      appLog('Auth Error: $e');
       return false;
     }
   }

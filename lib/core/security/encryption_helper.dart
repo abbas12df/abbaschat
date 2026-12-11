@@ -72,26 +72,22 @@ class EncryptionHelper {
     Uint8List? sessionKeyBytes;
 
     // 1a. Preferred: RSA-OAEP with SHA-256
+    // Never fall back to PKCS#1 v1.5 if an OAEP-wrapped key is present,
+    // to prevent padding-oracle / downgrade attacks.
     final oaepKeyBase64 = bundle['encrypted_key_oaep'];
     if (oaepKeyBase64 is String && oaepKeyBase64.isNotEmpty) {
-      try {
-        final oaepDecrypter = enc.Encrypter(
-          enc.RSA(
-            privateKey: rsaPrivateKey,
-            encoding: enc.RSAEncoding.OAEP,
-            digest: enc.RSADigest.SHA256,
-          ),
-        );
-        sessionKeyBytes = Uint8List.fromList(
-          oaepDecrypter.decryptBytes(enc.Encrypted.fromBase64(oaepKeyBase64)),
-        );
-      } catch (_) {
-        // Fall through to legacy key below.
-      }
-    }
-
-    // 1b. Legacy fallback: PKCS#1 v1.5 (messages from older clients)
-    if (sessionKeyBytes == null) {
+      final oaepDecrypter = enc.Encrypter(
+        enc.RSA(
+          privateKey: rsaPrivateKey,
+          encoding: enc.RSAEncoding.OAEP,
+          digest: enc.RSADigest.SHA256,
+        ),
+      );
+      sessionKeyBytes = Uint8List.fromList(
+        oaepDecrypter.decryptBytes(enc.Encrypted.fromBase64(oaepKeyBase64)),
+      );
+    } else {
+      // 1b. Legacy fallback ONLY when encrypted_key_oaep is absent (older clients)
       final pkcs1KeyBase64 = bundle['encrypted_key'];
       if (pkcs1KeyBase64 is! String || pkcs1KeyBase64.isEmpty) {
         throw Exception('Decryption Failed: no usable encrypted session key');

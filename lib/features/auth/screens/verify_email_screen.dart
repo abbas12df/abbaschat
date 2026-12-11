@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'auth_wrapper.dart'; // To navigate back to main check logic
+import 'auth_wrapper.dart';
 import '../services/auth_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/widgets/nisaba_button.dart';
@@ -14,17 +14,28 @@ class VerifyEmailScreen extends ConsumerStatefulWidget {
   ConsumerState<VerifyEmailScreen> createState() => _VerifyEmailScreenState();
 }
 
-class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
+class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
+    with WidgetsBindingObserver {
   Timer? _countdownTimer;
   Timer? _pollingTimer;
   bool _canResend = false;
   int _secondsRemaining = 60;
+  bool _isChecking = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startTimer();
     _startPolling();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // When the user returns from their email client or browser, check immediately
+    if (state == AppLifecycleState.resumed) {
+      _checkEmailVerified();
+    }
   }
 
   void _startTimer() {
@@ -55,13 +66,24 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   }
 
   Future<void> _checkEmailVerified() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      try {
-        await user.reload(); // Critical: Force refresh of auth token/state
-        if (user.emailVerified) {
+    if (_isChecking) return;
+    _isChecking = true;
+
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        // Critical: Force reload of user account state from Firebase servers
+        await user.reload();
+
+        // Must re-read currentUser because User instances in FlutterFire are immutable
+        final refreshedUser = FirebaseAuth.instance.currentUser;
+        if (refreshedUser != null && refreshedUser.emailVerified) {
           _pollingTimer?.cancel();
           _countdownTimer?.cancel();
+
+          // Invalidate authStateProvider so Riverpod emits the updated User object immediately
+          ref.invalidate(authStateProvider);
+
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -70,17 +92,18 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
               ),
             );
 
-            // Restart app flow to enter CompleteProfile or Home
+            // Restart app flow to enter CompleteProfileScreen or HomeScreen
             Navigator.of(context).pushAndRemoveUntil(
               MaterialPageRoute(builder: (_) => const AuthWrapper()),
               (route) => false,
             );
           }
         }
-      } catch (e) {
-        // Silently ignore network errors during polling to prevent annoyance
-        debugPrint('Polling error: $e');
       }
+    } catch (e) {
+      debugPrint('Email verification check error: $e');
+    } finally {
+      _isChecking = false;
     }
   }
 
@@ -88,19 +111,36 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
     if (!_canResend) return;
     try {
       await ref.read(authServiceProvider).sendEmailVerification();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('تم إرسال الرابط مجدداً ✅')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم إرسال الرابط مجدداً ✅')),
+        );
+      }
       _startTimer();
     } catch (e) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('خطأ: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('خطأ: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _signOutAndReturn() async {
+    _pollingTimer?.cancel();
+    _countdownTimer?.cancel();
+    await ref.read(authServiceProvider).signOut();
+    if (mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const AuthWrapper()),
+        (route) => false,
+      );
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _pollingTimer?.cancel();
     super.dispose();
@@ -108,18 +148,26 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final email = FirebaseAuth.instance.currentUser?.email ?? "";
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('تأكيد البريد الإلكتروني'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded),
+          tooltip: 'العودة لتسجيل الدخول',
+          onPressed: _signOutAndReturn,
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: () => ref.read(authServiceProvider).signOut(),
+            tooltip: 'تسجيل الخروج',
+            onPressed: _signOutAndReturn,
           ),
         ],
       ),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -140,27 +188,40 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
               const SizedBox(height: 16),
 
               Text(
-                'لقد أرسلنا رابط تفعيل إلى:\n${FirebaseAuth.instance.currentUser?.email ?? ""}\n\nيرجى الضغط على الرابط في الرسالة لتفعيل حسابك.',
+                'لقد أرسلنا رابط تفعيل إلى:\n$email\n\nيرجى الضغط على الرابط في الرسالة لتفعيل حسابك، وسيتم نقلك تلقائياً فور التأكيد.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(height: 1.5, color: Colors.grey),
               ),
 
-              const SizedBox(height: 48),
+              const SizedBox(height: 40),
 
               NisabaButton(
                 onPressed: _canResend ? _resendEmail : () {},
                 icon: Icons.refresh,
                 text: _canResend
-                    ? 'إعادة الإرسال'
-                    : 'انتظر $_secondsRemaining ثانية',
+                    ? 'إعادة إرسال الرابط'
+                    : 'انتظر $_secondsRemaining ثانية لإعادة الإرسال',
               ),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
               NisabaButton(
                 onPressed: () => _checkEmailVerified(),
                 type: NisabaButtonType.text,
-                text: 'لقد قمت بالتفعيل، تحديث الآن',
+                text: 'لقد قمت بالتفعيل، تحديث الآن 🔄',
+              ),
+
+              const SizedBox(height: 24),
+
+              const Divider(),
+
+              const SizedBox(height: 16),
+
+              NisabaButton(
+                onPressed: _signOutAndReturn,
+                type: NisabaButtonType.secondary,
+                icon: Icons.login_rounded,
+                text: 'تسجيل الدخول بحساب موجود',
               ),
             ],
           ),

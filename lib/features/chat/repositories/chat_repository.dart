@@ -10,10 +10,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart'; // Added
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../../core/local/local_storage_service.dart';
 import '../../../core/security/crypto_service.dart';
 import '../../../core/security/encryption_helper.dart';
+import '../../../core/security/rate_limiter.dart';
+import '../../../core/security/security_telemetry_service.dart';
 import '../../auth/repositories/key_repository.dart';
 import '../../auth/services/auth_service.dart';
 import '../services/relay_service.dart';
@@ -27,6 +30,26 @@ import '../../../core/services/push_notification_service.dart';
 import '../models/sync_request.dart';
 
 enum SyncStatus { idle, requesting, downloading, restoring, completed, error }
+
+class SyncProgressInfo {
+  final SyncStatus status;
+  final int current;
+  final int total;
+  final String message;
+
+  const SyncProgressInfo({
+    required this.status,
+    this.current = 0,
+    this.total = 0,
+    this.message = '',
+  });
+
+  double get progress => total > 0 ? (current / total).clamp(0.0, 1.0) : 0.0;
+}
+
+final syncProgressProvider = StreamProvider.autoDispose<SyncProgressInfo>((ref) {
+  return ref.watch(chatRepositoryProvider).syncProgressStream;
+});
 
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   // Watch auth state to force rebuild/dispose on login/logout
@@ -72,7 +95,7 @@ final uploadProgressProvider = StreamProvider.family
       return repo.uploadProgressStream.where((p) => p.fileId == messageId);
     });
 
-class ChatRepository {
+class ChatRepository with WidgetsBindingObserver {
   final Map<String, Map<String, dynamic>> _pendingSegments = {};
   final LocalStorageService _local;
   final RelayService _relay;
@@ -96,6 +119,7 @@ class ChatRepository {
   final Map<String, int> _downloadChunkSizes = {};
   final Map<String, String> _downloadExpectedHashes = {};
   final Map<String, String> _downloadFileNames = {};
+  final Map<String, String> _downloadFileTypes = {};
   final Map<String, Future<void>> _downloadLocks = {}; // Mutex for concurrency
   // Chunks can arrive before their authenticated file_header because relay
   // delivery is asynchronous. Keep a bounded, per-room buffer until the
@@ -142,6 +166,7 @@ class ChatRepository {
     _downloadChunkSizes.remove(fileId);
     _downloadExpectedHashes.remove(fileId);
     _downloadFileNames.remove(fileId);
+    _downloadFileTypes.remove(fileId);
     _downloadLocks.remove(fileId);
     _pendingFileChunks.remove(fileId);
     _pendingFileChunkBytes.remove(fileId);
@@ -160,8 +185,40 @@ class ChatRepository {
       StreamController<SyncStatus>.broadcast();
   Stream<SyncStatus> get syncStatus => _syncStatusController.stream;
 
+  final StreamController<SyncProgressInfo> _syncProgressController =
+      StreamController<SyncProgressInfo>.broadcast();
+  Stream<SyncProgressInfo> get syncProgressStream =>
+      _syncProgressController.stream;
+
+  Timer? _syncRequestTimeoutTimer;
+
+  void _emitSyncState(
+    SyncStatus status, {
+    int current = 0,
+    int total = 0,
+    String message = '',
+  }) {
+    if (!_syncStatusController.isClosed) {
+      _syncStatusController.add(status);
+    }
+    if (!_syncProgressController.isClosed) {
+      _syncProgressController.add(
+        SyncProgressInfo(
+          status: status,
+          current: current,
+          total: total,
+          message: message,
+        ),
+      );
+    }
+  }
+
   StreamSubscription? _inboxSubscription;
   Set<String> _blockedUsersCache = {};
+  final RateLimiter _sendRateLimiter = RateLimiter(
+    maxEvents: 30,
+    window: const Duration(seconds: 10),
+  );
 
   Future<void> _fetchBlockedUsersCache() async {
     final myId = _auth.currentUser?.uid;
@@ -181,6 +238,7 @@ class ChatRepository {
   }
 
   ChatRepository(this._local, this._relay, this._keyRepo, this._auth) {
+    WidgetsBinding.instance.addObserver(this);
     final uid = _auth.currentUser?.uid;
     if (uid != null) {
       // Initialize the purely local storage for this user
@@ -252,13 +310,43 @@ class ChatRepository {
     String roomId,
     Map<String, dynamic> msg,
   ) async {
-    final messageId = msg['id'];
-    final type = msg['type'];
-    final content = type == 'text'
-        ? msg['text']
-        : (type == 'image' || type == 'audio'
-              ? msg['audioUrl'] ?? msg['imageUrl']
-              : ''); // Helper to get path/content
+    final messageId = msg['id']?.toString() ?? '';
+    final type = msg['type']?.toString() ?? 'text';
+    if (messageId.isEmpty) return;
+
+    // Never retry control packets
+    if (!['text', 'image', 'audio', 'voice', 'file'].contains(type) &&
+        !_isAttachmentType(type)) {
+      return;
+    }
+
+    String? content;
+    if (type == 'text') {
+      content = msg['text']?.toString();
+    } else if (type == 'image') {
+      content = (msg['imageUrl'] ?? msg['fileUrl'])?.toString();
+    } else if (type == 'audio' || type == 'voice') {
+      content = (msg['audioUrl'] ?? msg['fileUrl'])?.toString();
+    } else {
+      content =
+          (msg['fileUrl'] ?? msg['imageUrl'] ?? msg['audioUrl'])?.toString();
+    }
+
+    if (content == null || content.trim().isEmpty) {
+      debugPrint('DEBUG: Skipping retry for $messageId - empty content');
+      return;
+    }
+
+    if (type != 'text') {
+      final cleanPath = content.replaceFirst('file://', '');
+      if (!File(cleanPath).existsSync()) {
+        debugPrint(
+          'DEBUG: Skipping retry for $messageId - local media file missing: $cleanPath',
+        );
+        return;
+      }
+      content = cleanPath;
+    }
 
     // Update status to sending (UI feedback)
     if (msg['status'] != 'sending') {
@@ -267,12 +355,6 @@ class ChatRepository {
     }
 
     try {
-      // Re-use logic.
-      // Problem: sendMessage methods in repo take arguments, not map.
-      // We need to call the internal sending logic.
-      // I'll extract a helper `_executeSend` or just define logic here.
-      // Re-using `_sendEncryptedContent` is best.
-
       // Recipients
       final room = _local.getConversation(myId, roomId);
       final isGroup = room?['isGroup'] == true;
@@ -303,6 +385,7 @@ class ChatRepository {
             'receiverKey': receiverKey,
             'groupId': isGroup ? roomId : null,
             'senderPrivateKey': myPrivateKey,
+            'fileName': msg['fileName'],
           };
 
           final encryptedBundle = await compute(
@@ -326,9 +409,6 @@ class ChatRepository {
         await _local.saveMessage(myId, roomId, msg);
         debugPrint('DEBUG: Re-sent message $messageId successfully');
       } else {
-        // Keep as failed/sending? If we are confident we are online (triggerd by listener), then 'failed' is appropriate if it keeps failing.
-        // But maybe let it stay 'sending' for next retry?
-        // Let's set 'failed' so user knows.
         msg['status'] = 'failed';
         await _local.saveMessage(myId, roomId, msg);
       }
@@ -339,18 +419,30 @@ class ChatRepository {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      setupPresence();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      setOffline();
+    }
+  }
+
   StreamSubscription? _presenceSubscription;
+  Timer? _presenceHeartbeatTimer;
 
   // PRESENCE
   void setupPresence() {
     // 1. Cancel existing subscription to prevent duplicates
     _presenceSubscription?.cancel();
+    _presenceHeartbeatTimer?.cancel();
 
     final uid = _auth.currentUser?.uid;
     if (uid == null) return;
 
     // Ensure connection is established when we have a user
-
     FirebaseDatabase.instance.goOnline();
 
     final database = FirebaseDatabase.instance;
@@ -360,6 +452,7 @@ class ChatRepository {
     _presenceSubscription = connectedRef.onValue.listen((event) async {
       final connected = event.snapshot.value as bool? ?? false;
       if (connected) {
+        _relay.pollPendingSupabaseMessages();
         // CHECK PRIVACY SETTING FIRST
         final isVisible = await _isSettingEnabled('privacy_online_status');
         if (!isVisible) return;
@@ -372,29 +465,118 @@ class ChatRepository {
             .then(
               (_) => debugPrint('DEBUG: Presence onDisconnect setup success'),
             )
-            .catchError(
-              (e) => debugPrint('DEBUG: Presence onDisconnect failed: $e'),
-            );
+            .catchError((e) {
+              debugPrint('DEBUG: Presence onDisconnect failed: $e');
+            });
 
-        // On connect: set state to online, timestamp
+        // On connect: set state to online, timestamp, and attach IP Geo for SOC Map
         myStatusRef
             .update({'state': 'online', 'last_changed': ServerValue.timestamp})
-            .then((_) => debugPrint('DEBUG: Set status to online success'))
-            .catchError(
-              (e) => debugPrint('DEBUG: Set status to online failed: $e'),
-            );
+            .then((_) {
+              debugPrint('DEBUG: Set status to online success');
+              _startPresenceHeartbeat(myStatusRef);
+              _syncClientIpGeo(myStatusRef);
+            })
+            .catchError((e) {
+              debugPrint('DEBUG: Set status to online failed: $e');
+            });
+      } else {
+        _presenceHeartbeatTimer?.cancel();
+        _relay.pollPendingSupabaseMessages();
       }
     });
   }
 
+  Map<String, dynamic>? _cachedIpGeo;
+
+  Future<void> _syncClientIpGeo(DatabaseReference myStatusRef) async {
+    try {
+      if (_cachedIpGeo == null) {
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4);
+        final req = await client.getUrl(Uri.parse('https://ipwho.is/'));
+        final res = await req.close().timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final body = await res.transform(utf8.decoder).join();
+          final decoded = jsonDecode(body);
+          if (decoded is Map && decoded['success'] != false) {
+            final ip = decoded['ip']?.toString() ?? '';
+            final lat = (decoded['latitude'] as num?)?.toDouble();
+            final lon = (decoded['longitude'] as num?)?.toDouble();
+            final country = decoded['country_code']?.toString() ?? '';
+            final isp = (decoded['connection'] is Map)
+                ? (decoded['connection']['isp']?.toString() ?? '')
+                : '';
+            if (ip.isNotEmpty && lat != null && lon != null) {
+              _cachedIpGeo = {
+                'ip': ip,
+                'lat': country == 'IQ' ? 33.3152 : lat,
+                'lon': country == 'IQ' ? 44.3661 : lon,
+                if (country.isNotEmpty) 'country': country,
+                if (isp.isNotEmpty) 'isp': isp,
+              };
+            }
+          }
+        }
+        client.close();
+      }
+      if (_cachedIpGeo != null) {
+        await myStatusRef.update({
+          'state': 'online',
+          'last_changed': ServerValue.timestamp,
+          ..._cachedIpGeo!,
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _startPresenceHeartbeat(DatabaseReference myStatusRef) {
+    _presenceHeartbeatTimer?.cancel();
+    _presenceHeartbeatTimer =
+        Timer.periodic(const Duration(seconds: 90), (timer) async {
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) {
+        timer.cancel();
+        return;
+      }
+      final isVisible = await _isSettingEnabled('privacy_online_status');
+      if (!isVisible) return;
+
+      myStatusRef.update({
+        'state': 'online',
+        'last_changed': ServerValue.timestamp,
+      }).catchError((_) {});
+    });
+  }
+
+  Future<void> setOffline() async {
+    _presenceHeartbeatTimer?.cancel();
+    await _presenceSubscription?.cancel();
+    _presenceSubscription = null;
+
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final myStatusRef = FirebaseDatabase.instance.ref('status/$uid');
+      await myStatusRef.update({
+        'state': 'offline',
+        'last_changed': ServerValue.timestamp,
+      });
+      debugPrint('DEBUG: Explicitly set status to offline for $uid');
+    } catch (_) {}
+  }
+
   Stream<Map<String, dynamic>> getUserPresence(String uid) {
-    {
-      return const Stream.empty();
-    }
-    return FirebaseDatabase.instance.ref('status/$uid').onValue.map((event) {
-      if (event.snapshot.value == null) return <String, dynamic>{};
-      return Map<String, dynamic>.from(event.snapshot.value as Map);
-    }).asBroadcastStream();
+    if (uid.isEmpty) return const Stream.empty();
+    return FirebaseDatabase.instance
+        .ref('status/$uid')
+        .onValue
+        .map((event) {
+          if (event.snapshot.value == null) return <String, dynamic>{};
+          return Map<String, dynamic>.from(event.snapshot.value as Map);
+        })
+        .handleError((_) {})
+        .asBroadcastStream();
   }
 
   // --- PRIVACY CONTROLS ---
@@ -426,26 +608,6 @@ class ChatRepository {
     }
   }
 
-  Future<void> setOffline() async {
-    // 1. Stop listening to connection changes locally
-    // This prevents the 'goOnline' call (for next user) from triggering an 'Online' write for THIS user.
-    await _presenceSubscription?.cancel();
-    _presenceSubscription = null;
-
-    final uid = _auth.currentUser?.uid;
-    if (uid == null) return;
-
-    final myStatusRef = FirebaseDatabase.instance.ref('status/$uid');
-
-    // Explicitly set offline with timestamp
-    // We DO NOT cancel onDisconnect here; we want it to remain as a failsafe
-    await myStatusRef.update({
-      'state': 'offline',
-      'last_changed': ServerValue.timestamp,
-    });
-
-    debugPrint('DEBUG: Explicitly set status to offline for $uid');
-  }
 
   Future<bool> _isSettingEnabled(String key, {bool defaultValue = true}) async {
     final uid = _auth.currentUser?.uid;
@@ -456,19 +618,22 @@ class ChatRepository {
   }
 
   Future<void> _autoUploadPublicKey() async {
+    try {
+      FirebaseDatabase.instance.goOnline();
+    } catch (_) {}
     // Ensure our public key is on the relay for others to encrypt for us
     await _keyRepo.uploadMyPublicKey();
   }
 
   void _initializeInboxListener() {
-    _inboxSubscription = _relay.myInboxStream.listen((event) async {
-      debugPrint('DEBUG: Received Relay Event: key=${event.snapshot.key}');
-      if (event.snapshot.value == null) return;
-
-      final data = Map<String, dynamic>.from(event.snapshot.value as Map);
-      final String messageId = event.snapshot.key!;
-      final String senderId = data['sender_id'];
-      debugPrint('DEBUG: Processing message $messageId from $senderId');
+    _relay.startInboxListening();
+    _inboxSubscription = _relay.unifiedInboxStream.listen((packet) async {
+      final String messageId = packet.messageId;
+      final String senderId = packet.senderId;
+      final data = packet.data;
+      debugPrint(
+        'DEBUG: Received Unified Relay Packet: key=$messageId from $senderId via ${packet.source}',
+      );
 
       if (_blockedUsersCache.contains(senderId)) {
         debugPrint(
@@ -488,6 +653,15 @@ class ChatRepository {
       final Map<String, dynamic> encryptedBundle = Map<String, dynamic>.from(
         data['payload'],
       );
+
+      // Diagnostic pulse packets from the admin dashboard must be acknowledged
+      // and dropped silently without triggering false missing_signature alerts.
+      if (encryptedBundle['type'] == 'diagnostic_ping') {
+        debugPrint('DEBUG: Diagnostic ping received ($messageId). Acknowledging silently.');
+        await _relay.sendAck(senderId: senderId, messageId: messageId);
+        await _relay.deleteFromRelay(messageId);
+        return;
+      }
 
       String? currentHash;
 
@@ -510,6 +684,12 @@ class ChatRepository {
         if (signature == null || signature.isEmpty) {
           debugPrint(
             'SECURITY ALERT: Missing Signature for message $messageId from $senderId. Dropping.',
+          );
+          SecurityTelemetryService.instance.logEvent(
+            type: 'missing_signature',
+            severity: 'high',
+            targetUid: senderId,
+            details: 'Message $messageId arrived without signature',
           );
           await _relay.sendAck(senderId: senderId, messageId: messageId);
           await _relay.deleteFromRelay(messageId);
@@ -537,6 +717,12 @@ class ChatRepository {
           if (!isValid) {
             debugPrint(
               'SECURITY ALERT: Invalid Signature for message $messageId from $senderId. Dropping.',
+            );
+            SecurityTelemetryService.instance.logEvent(
+              type: 'invalid_signature',
+              severity: 'critical',
+              targetUid: senderId,
+              details: 'Tampered or forged signature on message $messageId',
             );
             await _relay.sendAck(senderId: senderId, messageId: messageId);
             await _relay.deleteFromRelay(messageId);
@@ -692,19 +878,16 @@ class ChatRepository {
           debugPrint(
             'DEBUG: Received DELETE_CONVERSATION command for room $roomId',
           );
-          // Verify sender is authorized (should be part of the chat)
-          // If we decrypted it, we have their key, so it's likely valid.
-
-          // Clear local messages for this room
           final myId = currentUser.uid;
-          // We need to implement deleteConversation in LocalStorage or reuse deleteChat
-          // deleteChat(roomId) in ChatRepository calls _local.deleteConversation
+          final cmdTimestamp =
+              _asInt(messagePayload['timestamp']) ?? _asInt(data['timestamp']);
 
-          // BUT wait, we are inside ChatRepository.
-          // We should just call the local storage method directly to avoid side effects?
-          // Actually, let's call existing logic.
-
-          await _local.deleteConversation(myId, roomId);
+          await _local.deleteConversation(
+            myId,
+            roomId,
+            forEveryone: true,
+            deletedAtTimestamp: cmdTimestamp,
+          );
 
           // Send ACK so relay deletes the command
           await _relay.sendAck(senderId: senderId, messageId: messageId);
@@ -1346,52 +1529,65 @@ class ChatRepository {
 
         // --- NEW: FILE RESYNC PROTOCOL ---
         if (msgType == 'file_request') {
-          final targetMessageId = messagePayload['targetMessageId'];
-          final reqRoomId = messagePayload['roomId'];
+          final targetMessageId = messagePayload['targetMessageId']?.toString();
+          final reqRoomId = messagePayload['roomId']?.toString() ?? roomId;
           debugPrint(
             'DEBUG: Processing FILE_REQUEST for message $targetMessageId in room $reqRoomId',
           );
 
-          if (targetMessageId != null && reqRoomId != null) {
-            // Find if I have the message
+          if (targetMessageId != null && targetMessageId.isNotEmpty) {
             final msgs = await _local.getMessages(currentUser.uid, reqRoomId);
             final msg = msgs.firstWhere(
-              (m) => m['id'] == targetMessageId,
+              (m) => m['id']?.toString() == targetMessageId,
               orElse: () => <String, dynamic>{},
             );
 
             bool fileSent = false;
             if (msg.isNotEmpty) {
-              // Extract file URL
               String? localPath =
-                  msg['imageUrl'] ?? msg['audioUrl'] ?? msg['fileUrl'];
-              if (localPath != null) {
-                final cleanPath = localPath.replaceFirst('file://', '');
-                final file = File(cleanPath);
+                  (msg['imageUrl'] ?? msg['audioUrl'] ?? msg['fileUrl'])
+                      ?.toString();
+              if (localPath != null && localPath.isNotEmpty) {
+                final resolvedFile = await _resolveLocalMediaFile(localPath);
 
-                if (file.existsSync()) {
-                  // Re-send it
-                  final fileType = msg['type'] ?? 'file';
-                  final fileName = msg['fileName'] ?? cleanPath.split('/').last;
-                  final fileSize = await file.length();
+                if (resolvedFile != null && await resolvedFile.exists()) {
+                  final fileType = msg['type']?.toString() ?? 'file';
+                  final fileName =
+                      msg['fileName']?.toString() ??
+                      resolvedFile.path.split(RegExp(r'[/\\]')).last;
+                  final fileSize = await resolvedFile.length();
+                  final origSenderId =
+                      msg['senderId']?.toString() ?? currentUser.uid;
+                  final origTimestamp =
+                      _asInt(msg['timestamp']) ??
+                      DateTime.now().millisecondsSinceEpoch;
 
-                  // Use existing resync approach depending on size/type
                   if (fileSize > 1024 * 1024 ||
                       (fileType == 'file' && fileSize > 500 * 1024)) {
                     await _sendFileInChunks(
                       reqRoomId,
-                      targetMessageId, // reuse original ID so it overwrites requester's side seamlessly
-                      file,
+                      targetMessageId,
+                      resolvedFile,
                       fileName,
                       originalType: fileType,
+                      isResyncResponse: true,
+                      originalSenderId: origSenderId,
+                      originalTimestamp: origTimestamp,
                     );
                   } else {
                     await _sendEncryptedContent(
                       reqRoomId,
-                      file.path,
+                      resolvedFile.path,
                       fileType,
-                      messageId: targetMessageId, // reuse original ID
+                      messageId: targetMessageId,
                       fileName: fileName,
+                      isResyncResponse: true,
+                      extraPayload: {
+                        'isResyncResponse': true,
+                        'originalSenderId': origSenderId,
+                        'originalTimestamp': origTimestamp,
+                        'fileSize': fileSize,
+                      },
                     );
                   }
 
@@ -1404,34 +1600,33 @@ class ChatRepository {
             }
 
             if (!fileSent) {
-              // File is permanently lost from my end too! Notify requester.
               debugPrint(
                 'DEBUG: File not found locally. Sending file_not_found relay to requester.',
               );
               final notFoundMsgId =
-                  DateTime.now().millisecondsSinceEpoch.toString() + "_nf";
+                  '${DateTime.now().millisecondsSinceEpoch}_nf';
               await _sendEncryptedContent(
                 reqRoomId,
                 '',
                 'file_not_found',
                 messageId: notFoundMsgId,
+                isResyncResponse: true,
                 extraPayload: {'targetMessageId': targetMessageId},
               );
             }
           }
 
-          // Ack/Delete the request message itself
           await _relay.sendAck(senderId: senderId, messageId: messageId);
           await _relay.deleteFromRelay(messageId);
           return;
         }
 
         if (msgType == 'file_not_found') {
-          final targetMessageId = messagePayload['targetMessageId'];
+          final targetMessageId = messagePayload['targetMessageId']?.toString();
           debugPrint(
             'DEBUG: Received FILE_NOT_FOUND for message $targetMessageId',
           );
-          if (targetMessageId != null) {
+          if (targetMessageId != null && targetMessageId.isNotEmpty) {
             await _local.updateMessage(
               currentUser.uid,
               roomId,
@@ -1444,14 +1639,12 @@ class ChatRepository {
           return;
         }
 
-        // UNKNOWN/CONTROL TYPE GUARD
-        // If it's not text, image, audio, and handled above, ignore it.
-        // This prevents future control messages from showing up as ghosts.
         // --- NEW: CHUNKED FILE TRANSFER ---
         if (msgType == 'file_header') {
           debugPrint('DEBUG: Received FILE_HEADER for $messageId');
           final fileId = messagePayload['fileId']?.toString();
           final fileName = messagePayload['fileName']?.toString();
+          final fileType = messagePayload['fileType']?.toString() ?? 'file';
           final fileSize = messagePayload['fileSize'] is int
               ? messagePayload['fileSize'] as int
               : int.tryParse(messagePayload['fileSize'].toString()) ?? 0;
@@ -1467,6 +1660,20 @@ class ChatRepository {
           // --- SECURITY: METADATA VALIDATION ---
           if (fileId == null || fileName == null) {
             debugPrint('SECURITY ALERT: Missing fileId or fileName. Dropping.');
+            await _relay.sendAck(senderId: senderId, messageId: messageId);
+            await _relay.deleteFromRelay(messageId);
+            return;
+          }
+
+          // Never recreate a locally deleted message
+          if (await _local.isMessageDeletedForever(
+            currentUser.uid,
+            roomId,
+            fileId,
+          )) {
+            debugPrint(
+              'DEBUG: Dropping FILE_HEADER for locally deleted message $fileId',
+            );
             await _relay.sendAck(senderId: senderId, messageId: messageId);
             await _relay.deleteFromRelay(messageId);
             return;
@@ -1524,7 +1731,6 @@ class ChatRepository {
 
           // --- SECURITY: DUPLICATE HEADER HANDLING ---
           if (_activeDownloads.containsKey(fileId)) {
-            // If already downloading, check if metadata perfectly matches
             if (_downloadTotalChunks[fileId] == chunks &&
                 _downloadChunkSizes[fileId] == chunkSize &&
                 _downloadExpectedHashes[fileId] == normalizedFileHash &&
@@ -1542,7 +1748,7 @@ class ChatRepository {
             return;
           }
 
-          // Create Placeholder Message
+          // Create Placeholder Message or Update Existing (for resync)
           final dir = await getApplicationDocumentsDirectory();
           final tempPath = '${dir.path}/${fileId}_temp';
 
@@ -1554,27 +1760,78 @@ class ChatRepository {
           _downloadChunkSizes[fileId] = chunkSize;
           _downloadExpectedHashes[fileId] = normalizedFileHash;
           _downloadFileNames[fileId] = fileName;
+          _downloadFileTypes[fileId] = fileType;
+
+          final existingMsg = await _local.getMessageRaw(
+            currentUser.uid,
+            roomId,
+            fileId,
+          );
+
+          final resolvedSenderId =
+              existingMsg?['senderId']?.toString() ??
+              messagePayload['originalSenderId']?.toString() ??
+              senderId;
+          final bool isHeaderResync =
+              existingMsg != null || messagePayload['isResyncResponse'] == true;
+          final headerClearedAt = await _local.getConversationClearedAt(
+            currentUser.uid,
+            roomId,
+          );
+          int resolvedTimestamp =
+              _asInt(existingMsg?['timestamp']) ??
+              _asInt(messagePayload['originalTimestamp']) ??
+              _asInt(data['timestamp']) ??
+              DateTime.now().millisecondsSinceEpoch;
+          if (!isHeaderResync &&
+              headerClearedAt > 0 &&
+              resolvedTimestamp <= headerClearedAt) {
+            resolvedTimestamp = headerClearedAt + 1;
+          }
+          final resolvedType = existingMsg?['type']?.toString() ?? fileType;
 
           final message = {
-            'id':
-                fileId, // Keep the placeholder ID identical to the transfer ID
-            'senderId': senderId,
-            'text': '',
-            'fileUrl': null,
+            if (existingMsg != null) ...existingMsg,
+            'id': fileId,
+            'senderId': resolvedSenderId,
+            'text': existingMsg?['text']?.toString() ?? '',
             'fileName': fileName,
             'fileSize': fileSize,
             'transferProgress': 0.0,
             'fileId': fileId,
-            'timestamp':
-                data['timestamp'] ?? DateTime.now().millisecondsSinceEpoch,
-            'isRead': false,
-            'type': 'file', // Show as file type in UI immediately
-            'replyToId': replyToId,
-            'replySnapshot': messagePayload['replySnapshot'],
+            'timestamp': resolvedTimestamp,
+            'isRead': existingMsg?['isRead'] ?? false,
+            'type': resolvedType,
+            'replyToId': existingMsg?['replyToId'] ?? replyToId,
+            'replySnapshot':
+                existingMsg?['replySnapshot'] ??
+                messagePayload['replySnapshot'],
             'status': 'receiving',
           };
 
+          if (!isHeaderResync) {
+            await _local.clearConversationDeletion(currentUser.uid, roomId);
+            if (!roomId.startsWith('group_')) {
+              _markConversationActive(senderId);
+            }
+          }
+
           await _local.saveMessage(currentUser.uid, roomId, message);
+
+          if (!isHeaderResync) {
+            String previewText = '📁 ملف: $fileName';
+            if (resolvedType == 'image') previewText = '📷 صورة';
+            if (resolvedType == 'audio' || resolvedType == 'voice') {
+              previewText = '🎤 رسالة صوتية';
+            }
+            await _updateLocalConversation(
+              roomId,
+              previewText,
+              DateTime.fromMillisecondsSinceEpoch(resolvedTimestamp),
+              incrementUnread: true,
+              allowReopen: true,
+            );
+          }
 
           // Drain chunks that were authenticated but arrived before the header.
           final pendingChunks = _pendingFileChunks.remove(fileId);
@@ -1601,9 +1858,6 @@ class ChatRepository {
         }
 
         if (msgType == 'file_chunk') {
-          // File-control messages are never normal chat messages. Normalize the
-          // identifiers before touching storage so malformed chunks cannot
-          // create blank text rows.
           final fileId = messagePayload['fileId']?.toString();
           final chunkData = messagePayload['chunkData'];
           final chunkIndex = _asInt(messagePayload['chunkIndex']);
@@ -1617,8 +1871,6 @@ class ChatRepository {
                 chunkIndex,
               );
             } else {
-              // Relay delivery is not ordered. Keep a bounded buffer until the
-              // signed header validates the file size/hash/chunk geometry.
               if (!_pendingFileChunks.containsKey(fileId) &&
                   _pendingFileChunks.length >= _maxPendingFileTransfers) {
                 _pendingFileChunks.remove(_pendingFileChunks.keys.first);
@@ -1632,8 +1884,6 @@ class ChatRepository {
               if (pending.length < _maxChunks &&
                   currentPendingBytes + encodedBytes <=
                       _maxPendingBytesPerTransfer) {
-                // Keep only one copy per chunk index; duplicate relay records
-                // must not inflate the memory budget.
                 if (!pending.containsKey(chunkIndex)) {
                   pending[chunkIndex] = <String, dynamic>{
                     'chunkData': chunkData,
@@ -1651,16 +1901,12 @@ class ChatRepository {
             debugPrint('SECURITY ALERT: Malformed file chunk. Dropping.');
           }
 
-          // Always acknowledge/delete control records and never fall through
-          // to the generic message saver.
           await _relay.sendAck(senderId: senderId, messageId: messageId);
           await _relay.deleteFromRelay(messageId);
           return;
         }
 
         // UNKNOWN/CONTROL TYPE GUARD
-        // If it's not text, image, audio, and handled above, ignore it.
-        // This prevents future control messages from showing up as ghosts.
         if (!['text', 'image', 'audio', 'voice', 'file'].contains(msgType) &&
             !_isAttachmentType(msgType)) {
           debugPrint(
@@ -1671,13 +1917,35 @@ class ChatRepository {
           return;
         }
 
+        // Never resurrect a locally deleted message
+        if (await _local.isMessageDeletedForever(
+          currentUser.uid,
+          roomId,
+          messageId,
+        )) {
+          debugPrint(
+            'DEBUG: Dropping incoming message $messageId (deleted locally)',
+          );
+          await _relay.sendAck(senderId: senderId, messageId: messageId);
+          await _relay.deleteFromRelay(messageId);
+          return;
+        }
+
+        // Check if this is a resync of an already existing message
+        final existingMsg = await _local.getMessageRaw(
+          currentUser.uid,
+          roomId,
+          messageId,
+        );
+        final bool isResyncPayload =
+            existingMsg != null || messagePayload['isResyncResponse'] == true;
+
         String text = '';
         String? imageUrl;
         String? audioUrl;
 
         if (msgType == 'text') text = msgContent;
         if (msgType == 'image') {
-          // Save Base64 to File
           imageUrl = await _saveBase64ToFile(msgContent, 'image');
         }
         if (msgType == 'audio' || msgType == 'voice') {
@@ -1685,9 +1953,8 @@ class ChatRepository {
         }
 
         String? fileUrl;
-        String? fileName;
+        String? fileName = messagePayload['fileName']?.toString();
         if (msgType == 'file' || _isAttachmentType(msgType)) {
-          fileName = messagePayload['fileName']?.toString();
           fileUrl = await _saveBase64ToFile(
             msgContent,
             'file',
@@ -1695,49 +1962,83 @@ class ChatRepository {
           );
         }
 
-        final message = {
+        // Guard against empty/failed payload saves
+        if (msgType == 'text' && text.trim().isEmpty) {
+          await _relay.sendAck(senderId: senderId, messageId: messageId);
+          await _relay.deleteFromRelay(messageId);
+          return;
+        }
+
+        final resolvedSenderId =
+            existingMsg?['senderId']?.toString() ??
+            messagePayload['originalSenderId']?.toString() ??
+            senderId;
+        final localClearedAt = await _local.getConversationClearedAt(
+          currentUser.uid,
+          roomId,
+        );
+        int resolvedTimestamp =
+            _asInt(existingMsg?['timestamp']) ??
+            _asInt(messagePayload['originalTimestamp']) ??
+            _asInt(data['timestamp']) ??
+            DateTime.now().millisecondsSinceEpoch;
+        if (!isResyncPayload &&
+            localClearedAt > 0 &&
+            resolvedTimestamp <= localClearedAt) {
+          resolvedTimestamp = localClearedAt + 1;
+        }
+
+        final message = <String, dynamic>{
+          if (existingMsg != null) ...existingMsg,
           'id': messageId,
-          'senderId': senderId,
+          'senderId': resolvedSenderId,
           'text': text,
-          'imageUrl': imageUrl,
-          'audioUrl': audioUrl,
-          'fileUrl': fileUrl,
-          'fileName': fileName,
-          'fileSize': messagePayload['fileSize'],
-          'timestamp':
-              data['timestamp'] ?? DateTime.now().millisecondsSinceEpoch,
-          'isRead': false,
-          'type': msgType,
-          'replyToId': replyToId,
-          'replySnapshot': messagePayload['replySnapshot'],
+          'imageUrl': imageUrl ?? existingMsg?['imageUrl'],
+          'audioUrl': audioUrl ?? existingMsg?['audioUrl'],
+          'fileUrl': fileUrl ?? existingMsg?['fileUrl'],
+          'fileName': fileName ?? existingMsg?['fileName'],
+          'fileSize': messagePayload['fileSize'] ?? existingMsg?['fileSize'],
+          'timestamp': resolvedTimestamp,
+          'isRead': existingMsg?['isRead'] ?? isResyncPayload,
+          'type': existingMsg?['type'] ?? msgType,
+          'replyToId': existingMsg?['replyToId'] ?? replyToId,
+          'replySnapshot':
+              existingMsg?['replySnapshot'] ?? messagePayload['replySnapshot'],
+          'status': 'sent',
         };
 
         // 3. Save Local
         debugPrint(
-          'DEBUG: Saving message locally to ${currentUser.uid}/$roomId',
+          'DEBUG: Saving message locally to ${currentUser.uid}/$roomId (isResync=$isResyncPayload)',
         );
 
-        // P2P Sync Persistence: Mark as active conversation (1-on-1 only)
+        if (!isResyncPayload) {
+          await _local.clearConversationDeletion(currentUser.uid, roomId);
+        }
+
         if (!roomId.startsWith('group_')) {
           _markConversationActive(senderId);
         }
 
         await _local.saveMessage(currentUser.uid, roomId, message);
 
-        String previewText = text;
-        if (msgType == 'image') previewText = '📷 صورة';
-        if (msgType == 'audio') previewText = '🎤 رسالة صوتية';
-        if (msgType == 'file') previewText = '📁 ملف: ${fileName ?? "مستند"}';
+        // Only update conversation preview & unread count for genuinely new messages
+        if (!isResyncPayload) {
+          String previewText = text;
+          if (msgType == 'image') previewText = '📷 صورة';
+          if (msgType == 'audio' || msgType == 'voice') {
+            previewText = '🎤 رسالة صوتية';
+          }
+          if (msgType == 'file') previewText = '📁 ملف: ${fileName ?? "مستند"}';
 
-        // Update Conversation List (Unread + Last Message)
-        await _updateLocalConversation(
-          roomId,
-          previewText,
-          DateTime.fromMillisecondsSinceEpoch(
-            data['timestamp'] ?? DateTime.now().millisecondsSinceEpoch,
-          ),
-          incrementUnread: true,
-        );
+          await _updateLocalConversation(
+            roomId,
+            previewText,
+            DateTime.fromMillisecondsSinceEpoch(resolvedTimestamp),
+            incrementUnread: true,
+            allowReopen: true,
+          );
+        }
 
         // 4. Send ACK
         await _relay.sendAck(senderId: senderId, messageId: messageId);
@@ -1820,9 +2121,44 @@ class ChatRepository {
     String? messageId, // Optional, enables optimistic updates
     String? fileName, // Added for files
     Map<String, dynamic>? extraPayload, // Added for flexibility (chunks)
+    bool isResyncResponse = false,
   }) async {
     final myId = _auth.currentUser?.uid;
     if (myId == null) return;
+
+    final isCommand =
+        isResyncResponse ||
+        [
+          'reaction',
+          'delete',
+          'edit',
+          'delete_conversation',
+          'cmd_screenshot_protection_request',
+          'file_header',
+          'file_chunk',
+          'file_request',
+          'file_not_found',
+          'read_receipt',
+          'join_request',
+          'group_create',
+          'group_update',
+          'group_member_add',
+          'group_member_remove',
+          'group_admin_update',
+          'group_admin_perms_update',
+        ].contains(type);
+
+    if (!isCommand && !_sendRateLimiter.allow(myId)) {
+      SecurityTelemetryService.instance.logEvent(
+        type: 'rate_limit_exceeded',
+        severity: 'medium',
+        targetUid: myId,
+        details: 'Outgoing message flood blocked in room $roomId',
+      );
+      throw Exception(
+        'تم إرسال عدد كبير من الرسائل في وقت قصير، يرجى الانتظار قليلاً',
+      );
+    }
 
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final finalMessageId = messageId ?? timestamp.toString();
@@ -1830,10 +2166,7 @@ class ChatRepository {
     // 1. Determine Receivers (1-on-1 or Group Fan-out)
     List<String> receiverIds = [];
 
-    // Check if it's a group
-    // Check if it's a group
     final chatData = _local.getConversation(myId, roomId);
-    // FIX: Fallback to checking ID format if metadata is missing/false
     final isGroup = chatData?['isGroup'] == true || roomId.startsWith('group_');
 
     if (isGroup) {
@@ -1844,10 +2177,6 @@ class ChatRepository {
         debugPrint(
           'SECURITY BLOCK: User $myId is not in participants list of group $roomId. Sending blocked.',
         );
-        // We could also show a UI error if we could return one, but this returns void.
-        // The UI should ideally react to this state, but blocking here protects the system.
-        // throw Exception('You are not a member of this group');
-        // Throwing might crash UI if not caught. Safest is to return early.
         return;
       }
 
@@ -1857,7 +2186,9 @@ class ChatRepository {
       receiverIds = [_getReceiverIdFromRoom(roomId, myId)];
 
       // P2P Sync Persistence: Mark as active conversation (sending side)
-      if (receiverIds.isNotEmpty && receiverIds.first != 'unknown') {
+      if (!isCommand &&
+          receiverIds.isNotEmpty &&
+          receiverIds.first != 'unknown') {
         _markConversationActive(receiverIds.first);
       }
     }
@@ -1872,17 +2203,7 @@ class ChatRepository {
     );
     debugPrint('DEBUG: GroupId Payload Flag: ${isGroup ? roomId : "NULL"}');
 
-    // 2. Save Local (Pending/Sent) - SKIPPED FOR COMMANDS
-    final isCommand = [
-      'reaction',
-      'delete',
-      'edit',
-      'delete_conversation',
-      'cmd_screenshot_protection_request', // Added
-      'file_header',
-      'file_chunk',
-    ].contains(type);
-
+    // 2. Save Local (Pending/Sent) - SKIPPED FOR COMMANDS & RESYNC RESPONSES
     Map<String, dynamic>? localMsg;
 
     if (!isCommand) {
@@ -1894,7 +2215,7 @@ class ChatRepository {
 
       if (type == 'text') text = content;
       if (type == 'image') imageUrl = content;
-      if (type == 'audio') audioUrl = content;
+      if (type == 'audio' || type == 'voice') audioUrl = content;
       if (type == 'file') fileUrl = content;
 
       localMsg = {
@@ -2011,11 +2332,34 @@ class ChatRepository {
                 pushBody = '$senderName: $pushBody';
               }
 
+              // End-to-End Encrypt the push notification payload with the
+              // receiver's RSA public key so Vercel & FCM only relay ciphertext.
+              final pushPayloadJson = jsonEncode({
+                'title': pushTitle,
+                'body': pushBody,
+                'roomId': roomId,
+                'type': 'chat',
+              });
+              final encryptedPushBundle =
+                  await EncryptionHelper.encryptMessage(
+                    pushPayloadJson,
+                    receiverKey,
+                  );
+              // Keep compact OAEP bundle to fit cleanly inside FCM data limits.
+              encryptedPushBundle.remove('encrypted_key');
+
+              final fallbackTitle = isGroup ? 'رسالة في المجموعة' : senderName;
+              const fallbackBody = 'لديك رسالة جديدة';
+
               await PushNotificationService().sendPushMessage(
                 targetToken: fcmToken,
-                title: pushTitle,
-                body: pushBody,
-                data: {'roomId': roomId},
+                title: fallbackTitle,
+                body: fallbackBody,
+                data: {
+                  'roomId': roomId,
+                  'type': 'e2ee_chat',
+                  'encrypted_push': jsonEncode(encryptedPushBundle),
+                },
               );
             }
           } catch (pushErr) {
@@ -2133,9 +2477,13 @@ class ChatRepository {
     final receiverKey = args['receiverKey'] as String;
     final groupId = args['groupId'] as String?; // Receive groupId
 
-    // If content is a file path (for image/audio/file), read and encode it here
-    if (type == 'image' || type == 'audio' || type == 'file') {
-      final file = File(content);
+    // If content is a file path (for image/audio/voice/file), read and encode it here
+    if (type == 'image' ||
+        type == 'audio' ||
+        type == 'voice' ||
+        type == 'file') {
+      final cleanPath = content.replaceFirst('file://', '');
+      final file = File(cleanPath);
       if (await file.exists()) {
         final bytes = await file.readAsBytes();
         content = base64Encode(bytes);
@@ -2412,6 +2760,9 @@ class ChatRepository {
     String? replyToId,
     Map<String, dynamic>? replySnapshot,
     String originalType = 'file',
+    bool isResyncResponse = false,
+    String? originalSenderId,
+    int? originalTimestamp,
   }) async {
     final fileSize = await file.length();
     final chunkSize = 512 * 1024; // 512KB chunks (Faster)
@@ -2434,6 +2785,7 @@ class ChatRepository {
       replyToId: replyToId,
       replySnapshot: replySnapshot,
       fileName: fileName,
+      isResyncResponse: isResyncResponse,
       extraPayload: {
         'fileId': messageId,
         'fileName': fileName,
@@ -2442,6 +2794,8 @@ class ChatRepository {
         'chunkSize': chunkSize,
         'fileHash': fileHash,
         'fileType': originalType,
+        if (originalSenderId != null) 'originalSenderId': originalSenderId,
+        if (originalTimestamp != null) 'originalTimestamp': originalTimestamp,
       },
     );
 
@@ -2462,6 +2816,7 @@ class ChatRepository {
           '', // Content is in extraPayload
           'file_chunk',
           messageId: chunkMsgId,
+          isResyncResponse: isResyncResponse,
           extraPayload: {
             'fileId': messageId,
             'chunkIndex': i,
@@ -2469,28 +2824,40 @@ class ChatRepository {
           },
         );
 
-        // Update Progress Locally match UI expectations
-        final progress = (i + 1) / totalChunks;
-        await _local.updateMessage(_auth.currentUser!.uid, roomId, messageId, {
-          'transferProgress': progress,
-        });
+        // Update Progress Locally only if this is our own active send (not a peer resync response)
+        if (!isResyncResponse) {
+          final progress = (i + 1) / totalChunks;
+          await _local.updateMessage(
+            _auth.currentUser!.uid,
+            roomId,
+            messageId,
+            {'transferProgress': progress},
+          );
+        }
       }
     } catch (e) {
       debugPrint('Chunk send failed: $e');
-      await _local.updateMessage(_auth.currentUser!.uid, roomId, messageId, {
-        'status': 'failed',
-      });
+      if (!isResyncResponse) {
+        await _local.updateMessage(_auth.currentUser!.uid, roomId, messageId, {
+          'status': 'failed',
+        });
+      }
       rethrow;
     } finally {
       await raf.close();
     }
 
     // Final Update
-    await _local.updateMessage(_auth.currentUser!.uid, roomId, messageId, {
-      'transferProgress': 1.0,
-      'status': 'sent',
-      'fileUrl': file.path,
-    });
+    if (!isResyncResponse) {
+      await _local.updateMessage(_auth.currentUser!.uid, roomId, messageId, {
+        'transferProgress': 1.0,
+        'status': 'sent',
+        if (originalType == 'image') 'imageUrl': file.path,
+        if (originalType == 'audio' || originalType == 'voice')
+          'audioUrl': file.path,
+        'fileUrl': file.path,
+      });
+    }
     debugPrint('DEBUG: Chunked send complete');
   }
 
@@ -2687,6 +3054,29 @@ class ChatRepository {
         _isAttachmentType(type);
   }
 
+  Future<File?> _resolveLocalMediaFile(String rawPath) async {
+    final cleanPath = rawPath.replaceFirst('file://', '').trim();
+    if (cleanPath.isEmpty) return null;
+
+    final directFile = File(cleanPath);
+    if (await directFile.exists()) return directFile;
+
+    // Fallback: check ApplicationDocumentsDirectory and TemporaryDirectory by basename
+    try {
+      final baseName = cleanPath.split(RegExp(r'[/\\]')).last;
+      if (baseName.isNotEmpty) {
+        final docDir = await getApplicationDocumentsDirectory();
+        final docCandidate = File('${docDir.path}/$baseName');
+        if (await docCandidate.exists()) return docCandidate;
+
+        final tempDir = await getTemporaryDirectory();
+        final tempCandidate = File('${tempDir.path}/$baseName');
+        if (await tempCandidate.exists()) return tempCandidate;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   void _setAttachmentPath(
     Map<String, dynamic> message,
     String type,
@@ -2694,8 +3084,10 @@ class ChatRepository {
   ) {
     if (type == 'image') {
       message['imageUrl'] = path;
+      message['fileUrl'] = path;
     } else if (type == 'audio' || type == 'voice') {
       message['audioUrl'] = path;
+      message['fileUrl'] = path;
     } else {
       // Generic documents, videos, archives, and future attachment types all
       // use fileUrl so the existing file bubble can render them safely.
@@ -2812,9 +3204,12 @@ class ChatRepository {
       final finalPath =
           '${dir.path}/${DateTime.now().millisecondsSinceEpoch}_$safeName';
       await tempFile.rename(finalPath);
+      final fileType = _downloadFileTypes[fileId] ?? 'file';
       await _local.updateMessage(_auth.currentUser!.uid, roomId, fileId, {
         'transferProgress': 1.0,
         'status': 'sent',
+        if (fileType == 'image') 'imageUrl': finalPath,
+        if (fileType == 'audio' || fileType == 'voice') 'audioUrl': finalPath,
         'fileUrl': finalPath,
       });
     } catch (e) {
@@ -2830,6 +3225,7 @@ class ChatRepository {
         _downloadChunkSizes.remove(fileId);
         _downloadExpectedHashes.remove(fileId);
         _downloadFileNames.remove(fileId);
+        _downloadFileTypes.remove(fileId);
       }
     }
   }
@@ -2839,6 +3235,7 @@ class ChatRepository {
     String lastMessage,
     DateTime timestamp, {
     bool incrementUnread = false,
+    bool allowReopen = false,
   }) async {
     final myId = _auth.currentUser?.uid;
     if (myId == null) return;
@@ -2879,17 +3276,32 @@ class ChatRepository {
     updatedData['isGroup'] = isGroup;
 
     // Sync batches may arrive out of order. Never let an older historical
-    // message replace the conversation's newer preview.
+    // message replace the conversation's newer preview, EXCEPT when a new live
+    // message arrives (incrementUnread) or the current preview is blank.
+    final currentLastMessage =
+        updatedData['lastMessage']?.toString().trim() ?? '';
     final currentLastMessageTime = _asInt(updatedData['lastMessageTime']);
     final incomingTime = timestamp.millisecondsSinceEpoch;
-    if (currentLastMessageTime == null ||
-        incomingTime >= currentLastMessageTime) {
+    if (currentLastMessage.isEmpty ||
+        currentLastMessageTime == null ||
+        incomingTime >= currentLastMessageTime ||
+        incrementUnread) {
       updatedData['lastMessage'] = lastMessage;
-      updatedData['lastMessageTime'] = incomingTime;
+      updatedData['lastMessageTime'] =
+          (currentLastMessageTime != null &&
+                  incomingTime <= currentLastMessageTime &&
+                  incrementUnread)
+              ? currentLastMessageTime + 1
+              : incomingTime;
     }
     updatedData['unreadCounts'] = unreadCounts;
 
-    await _local.updateConversation(myId, roomId, updatedData);
+    await _local.updateConversation(
+      myId,
+      roomId,
+      updatedData,
+      allowReopen: allowReopen || incrementUnread || lastMessage.trim().isNotEmpty,
+    );
   }
 
   Future<void> deleteMessage(String roomId, String messageId) async {
@@ -3072,6 +3484,13 @@ class ChatRepository {
           .collection('users')
           .doc(uid)
           .update(updates);
+      _userCache.remove(uid);
+      if (displayName != null && _auth.currentUser?.uid == uid) {
+        try {
+          await _auth.currentUser?.updateDisplayName(displayName);
+          await _auth.currentUser?.reload();
+        } catch (_) {}
+      }
     }
   }
 
@@ -3086,6 +3505,7 @@ class ChatRepository {
       'profilePick': base64Image,
       'photoURL': base64Image,
     });
+    _userCache.remove(uid);
     return base64Image;
   }
 
@@ -3163,14 +3583,17 @@ class ChatRepository {
   }
 
   Stream<List<String>> getTypingUsers(String roomId) {
-    {
-      return const Stream.empty();
-    }
-    return FirebaseDatabase.instance.ref('typing/$roomId').onValue.map((event) {
-      if (event.snapshot.value == null) return <String>[];
-      final data = Map<String, dynamic>.from(event.snapshot.value as Map);
-      return data.keys.cast<String>().toList();
-    }).asBroadcastStream();
+    if (roomId.isEmpty) return const Stream.empty();
+    return FirebaseDatabase.instance
+        .ref('typing/$roomId')
+        .onValue
+        .map((event) {
+          if (event.snapshot.value == null) return <String>[];
+          final data = Map<String, dynamic>.from(event.snapshot.value as Map);
+          return data.keys.cast<String>().toList();
+        })
+        .handleError((_) {})
+        .asBroadcastStream();
   }
 
   // ---------------------------------------------------------------------------
@@ -3408,7 +3831,7 @@ class ChatRepository {
   // ---------------------------------------------------------------------------
   // DELETE CONVERSATION (LOCAL ONLY)
   // ---------------------------------------------------------------------------
-  Future<void> deleteChat(String roomId) async {
+  Future<void> deleteChat(String roomId, {bool forEveryone = false}) async {
     final myId = _auth.currentUser?.uid;
     if (myId == null) {
       debugPrint('ERROR: deleteChat called but user is not logged in!');
@@ -3417,7 +3840,7 @@ class ChatRepository {
     debugPrint('DEBUG: deleteChat called by user $myId for roomId=$roomId');
 
     // 1. Delete Local Conversation & Messages
-    await _local.deleteConversation(myId, roomId);
+    await _local.deleteConversation(myId, roomId, forEveryone: forEveryone);
 
     // 2. Remove from Firestore "Active Chats" (Prevent Resurrection at startup)
     try {
@@ -3473,7 +3896,12 @@ class ChatRepository {
     receiverIds = [_getReceiverIdFromRoom(roomId, myId)];
 
     // 2. Loop & Send "Delete Command"
-    final payload = '{"type": "delete_conversation", "content": "$roomId"}';
+    final deleteTs = DateTime.now().millisecondsSinceEpoch;
+    final payload = jsonEncode({
+      'type': 'delete_conversation',
+      'content': roomId,
+      'timestamp': deleteTs,
+    });
 
     for (final receiverId in receiverIds) {
       if (receiverId == 'unknown' || receiverId.isEmpty) continue;
@@ -3508,8 +3936,8 @@ class ChatRepository {
       }
     }
 
-    // 3. Finally Delete Locally
-    await deleteChat(roomId);
+    // 3. Finally Delete Locally (forEveryone: true)
+    await deleteChat(roomId, forEveryone: true);
   }
 
   // ---------------------------------------------------------------------------
@@ -3543,11 +3971,18 @@ class ChatRepository {
   }
 
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _presenceHeartbeatTimer?.cancel();
+    setOffline();
+    _relay.dispose();
     _inboxSubscription?.cancel();
     _presenceSubscription?.cancel();
     _connectivitySubscription?.cancel();
     _syncRequestSubscription?.cancel();
     _syncInboxSubscription?.cancel();
+    _syncRequestTimeoutTimer?.cancel();
+    _syncStatusController.close();
+    _syncProgressController.close();
   }
 
   // ---------------------------------------------------------------------------
@@ -4784,30 +5219,92 @@ class ChatRepository {
   }
 
   /// Step 1: I request sync from a peer
-  Future<void> requestHistorySync(String peerId) async {
+  Future<void> requestHistorySync(String peerId, {bool force = false}) async {
     final myId = _auth.currentUser?.uid;
-    if (myId == null) return;
+    if (myId == null || peerId.isEmpty || peerId == myId) return;
 
-    // Throttle: one sync request per peer per minute (prevents pull-spam).
+    // Throttle: 3s debounce for manual force sync, 15s for automatic sync.
     final lastSent = _lastSyncRequestSent[peerId];
-    if (lastSent != null &&
-        DateTime.now().difference(lastSent) < const Duration(minutes: 1)) {
-      debugPrint('P2P Sync: Request to $peerId throttled (sent < 1 min ago)');
+    final minInterval = force
+        ? const Duration(seconds: 3)
+        : const Duration(seconds: 15);
+    if (lastSent != null && DateTime.now().difference(lastSent) < minInterval) {
+      debugPrint('P2P Sync: Request to $peerId throttled');
       return;
     }
     _lastSyncRequestSent[peerId] = DateTime.now();
 
-    _syncStatusController.add(SyncStatus.requesting);
+    _syncRequestTimeoutTimer?.cancel();
+    _emitSyncState(
+      SyncStatus.requesting,
+      message: 'جاري الاتصال بالطرف الآخر ومطابقة السجل المشفر...',
+    );
 
     try {
+      await CryptoService().initializeKeys();
       final myPublicKey = await CryptoService().getPublicKeyPem();
       if (myPublicKey == null) throw Exception('No public key found');
+
+      final roomId = _getRoomId(myId, peerId);
+      final localMsgs = await _local.getMessages(myId, roomId);
+
+      // If the user explicitly initiates a manual sync (force == true),
+      // clear any local conversation-deletion marker so incoming sync bundles
+      // are accepted. If the chat is completely empty locally (data was lost
+      // or deleted on this side only), reset clearedAt so the peer's remaining
+      // history can be restored while still respecting individually deleted IDs.
+      final wasDeletedForEveryone = await _local
+          .isConversationDeletedForEveryone(myId, roomId);
+      if (force) {
+        if (localMsgs.isEmpty && !wasDeletedForEveryone) {
+          await _local.resetConversationClearedAt(myId, roomId);
+        }
+        await _local.clearConversationDeletion(myId, roomId);
+      }
+
+      final clearedAt = await _local.getConversationClearedAt(myId, roomId);
+      final deletedSet = await _local.getDeletedMessageIds(myId, roomId);
+
+      // Build list of message IDs that are already complete locally
+      // (so the peer only sends missing messages or messages with missing media files).
+      final List<String> completeIds = [];
+      for (final m in localMsgs) {
+        final msgId = m['id']?.toString() ?? '';
+        if (msgId.isEmpty) continue;
+        if (m['status'] == 'requesting_resync') continue;
+
+        final type = m['type']?.toString() ?? 'text';
+        if (type == 'text') {
+          if ((m['text']?.toString() ?? '').trim().isNotEmpty) {
+            completeIds.add(msgId);
+          }
+        } else if (_isMediaMessageType(type)) {
+          final rawPath =
+              (m['imageUrl'] ?? m['audioUrl'] ?? m['fileUrl'])?.toString() ??
+              '';
+          final resolvedFile = await _resolveLocalMediaFile(rawPath);
+          if (resolvedFile != null) {
+            completeIds.add(msgId);
+          }
+        }
+      }
+
+      // Cap lists to keep Firestore document lightweight
+      final cappedDeleted = deletedSet.length > 500
+          ? deletedSet.toList().sublist(deletedSet.length - 500)
+          : deletedSet.toList();
+      final cappedComplete = completeIds.length > 500
+          ? completeIds.sublist(completeIds.length - 500)
+          : completeIds;
 
       final request = SyncRequest(
         id: const Uuid().v4(),
         requesterId: myId,
         requesterPublicKey: myPublicKey,
         timestamp: DateTime.now().millisecondsSinceEpoch,
+        clearedAt: clearedAt > 0 ? clearedAt : null,
+        deletedIds: cappedDeleted,
+        completeIds: cappedComplete,
       );
 
       // Send to Peer's request queue
@@ -4818,10 +5315,29 @@ class ChatRepository {
           .doc(request.id)
           .set(request.toMap());
 
-      debugPrint('P2P Sync: Request sent to $peerId');
+      debugPrint(
+        'P2P Sync: Differential request sent to $peerId (deleted=${cappedDeleted.length}, complete=${cappedComplete.length}, clearedAt=$clearedAt)',
+      );
+
+      // Auto-complete timeout if peer is offline or has no new messages
+      _syncRequestTimeoutTimer = Timer(const Duration(seconds: 12), () {
+        _emitSyncState(
+          SyncStatus.completed,
+          message: 'السجل محدّث بالكامل ✓',
+        );
+        Future.delayed(const Duration(milliseconds: 2200), () {
+          _emitSyncState(SyncStatus.idle);
+        });
+      });
     } catch (e) {
       debugPrint('P2P Sync Error: Failed to send request: $e');
-      rethrow;
+      _emitSyncState(
+        SyncStatus.error,
+        message: 'تعذر إرسال طلب المزامنة',
+      );
+      Future.delayed(const Duration(seconds: 3), () {
+        _emitSyncState(SyncStatus.idle);
+      });
     }
   }
 
@@ -4833,7 +5349,6 @@ class ChatRepository {
     // Ignore requests older than 5 minutes
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - request.timestamp > 5 * 60 * 1000) {
-      // Cleanup old request
       _firestore
           .collection('users')
           .doc(myId)
@@ -4846,13 +5361,12 @@ class ChatRepository {
     try {
       debugPrint('P2P Sync: Processing request from ${request.requesterId}');
 
-      // SECURITY: Rate-limit repeated sync requests from the same requester
-      // (max 1 per minute) to prevent history-harvesting abuse.
+      // Rate-limit repeated sync requests from the same requester (5 seconds)
       final lastHandled = _lastSyncRequestHandled[request.requesterId];
       if (lastHandled != null &&
-          DateTime.now().difference(lastHandled) < const Duration(minutes: 1)) {
+          DateTime.now().difference(lastHandled) < const Duration(seconds: 5)) {
         debugPrint(
-          'P2P Sync: Ignoring repeated request from ${request.requesterId}',
+          'P2P Sync: Ignoring rapid repeated request from ${request.requesterId}',
         );
         await _firestore
             .collection('users')
@@ -4863,14 +5377,13 @@ class ChatRepository {
         return;
       }
 
-      // 1. Get Conversation ID
+      // 1. Get Conversation ID & messages
       final roomId = _getRoomId(myId, request.requesterId);
-
-      // SECURITY: Only respond if a real local conversation exists with the
-      // requester. Strangers can create sync_requests (Firestore rules allow
-      // any signed-in user), and must not receive even an empty bundle.
       final localRoom = _local.getConversation(myId, roomId);
-      if (localRoom == null) {
+      final messages = await _local.getMessages(myId, roomId);
+
+      // SECURITY: Only respond if a real local conversation or message history exists
+      if (localRoom == null && messages.isEmpty) {
         debugPrint(
           'P2P Sync: No local conversation with ${request.requesterId}. Ignoring request.',
         );
@@ -4885,51 +5398,67 @@ class ChatRepository {
 
       _lastSyncRequestHandled[request.requesterId] = DateTime.now();
 
-      // 2. Get local messages
-      final messages = await _local.getMessages(myId, roomId);
+      final effectiveClearedAt = request.clearedAt ?? 0;
+
+      final localDeletedIds = await _local.getDeletedMessageIds(myId, roomId);
+      final excludedIds = <String>{
+        ...localDeletedIds,
+        ...request.deletedIds,
+        ...request.completeIds,
+      };
 
       final validMessages = messages.where((m) {
-        // Don't sync deleted-for-everyone messages
         if (m['isDeletedEverywhere'] == true) return false;
-        // Don't sync messages I deleted locally (tombstones) —
-        // the requester must not receive what its owner erased.
         if (m['isDeleted'] == true) return false;
+        final msgId = m['id']?.toString() ?? '';
+        if (msgId.isEmpty || excludedIds.contains(msgId)) return false;
+
+        final msgTs = _asInt(m['timestamp']) ?? 0;
+        if (effectiveClearedAt > 0 && msgTs <= effectiveClearedAt) {
+          return false;
+        }
+
+        final type = m['type']?.toString() ?? 'text';
+        if (!['text', 'image', 'audio', 'voice', 'file'].contains(type) &&
+            !_isAttachmentType(type)) {
+          return false;
+        }
         return true;
       }).toList();
 
       if (validMessages.isEmpty) {
-        debugPrint('P2P Sync: No messages to sync. Sending empty response.');
-        // Don't return, proceed to send empty bundle
+        debugPrint(
+          'P2P Sync: No new/missing messages to sync. Sending empty confirmation batch.',
+        );
       }
 
       // 3. Re-Encrypt and Bundle
-      List<Map<String, dynamic>> reEncryptedBundle = [];
+      final List<Map<String, dynamic>> reEncryptedBundle = [];
+      final myPrivKey = await CryptoService().getPrivateKeyPem();
 
       for (final msg in validMessages) {
-        // FIXED: Properly handle all message types including audio/voice
         String? decryptedContent;
-        String type = msg['type'] ?? 'text';
+        final String type = msg['type']?.toString() ?? 'text';
 
-        // Extract content based on message type
+        // Extract content based on message type with full fallback support
         try {
           if (type == 'text') {
             decryptedContent = msg['text']?.toString();
           } else if (type == 'image') {
-            decryptedContent = msg['imageUrl']?.toString();
+            decryptedContent = (msg['imageUrl'] ?? msg['fileUrl'])?.toString();
           } else if (type == 'audio' || type == 'voice') {
-            decryptedContent = msg['audioUrl']?.toString();
+            decryptedContent = (msg['audioUrl'] ?? msg['fileUrl'])?.toString();
           } else if (_isMediaMessageType(type)) {
-            // Generic documents/videos/archives use the common fileUrl field.
-            decryptedContent = msg['fileUrl']?.toString();
+            decryptedContent =
+                (msg['fileUrl'] ?? msg['imageUrl'] ?? msg['audioUrl'])
+                    ?.toString();
           } else {
-            // Control/system records are not history content.
-            decryptedContent = msg['text']?.toString();
+            continue;
           }
 
-          // Validate content exists
-          if (decryptedContent == null || decryptedContent.isEmpty) {
+          if (decryptedContent == null || decryptedContent.trim().isEmpty) {
             debugPrint(
-              'DEBUG: Skipping message ${msg['id']} - type=$type has no content (text/imageUrl/audioUrl is null/empty)',
+              'DEBUG: Skipping message ${msg['id']} - type=$type has no content',
             );
             continue;
           }
@@ -4940,62 +5469,48 @@ class ChatRepository {
           continue;
         }
 
-        // Handling Media (Image/Audio/File): Convert file to Base64
-        // IMPROVED: Better file handling with proper validation
+        // Handling Media (Image/Audio/Voice/File): Resolve local file & convert to Base64
         if (_isMediaMessageType(type)) {
           try {
-            final file = File(decryptedContent);
-
-            // Validate file exists and is readable
-            if (!await file.exists()) {
+            final file = await _resolveLocalMediaFile(decryptedContent);
+            if (file == null || !await file.exists()) {
               debugPrint(
-                'DEBUG: Media file not found: $decryptedContent (type=$type, msgId=${msg['id']})',
+                'DEBUG: Media file not found for sync: $decryptedContent (type=$type, msgId=${msg['id']})',
               );
               continue;
             }
 
             final length = await file.length();
-
-            // FIX: raised from 700KB to 5MB — voice recordings at the default
-            // bitrate easily exceed 700KB and were silently skipped before.
-            // Large messages are handled by the segmentation phase below.
-            const maxFileSize = 5 * 1024 * 1024; // 5MB raw file
+            // Allow up to 100MB per file in P2P Sync (handles videos, documents, and large archives like 70MB).
+            const maxFileSize = 100 * 1024 * 1024; // 100MB max direct P2P sync
 
             if (length == 0) {
-              debugPrint(
-                'DEBUG: Media file is empty: $decryptedContent (type=$type, msgId=${msg['id']})',
-              );
               continue;
             }
 
             if (length > maxFileSize) {
               debugPrint(
-                'DEBUG: Media too large for P2P Sync: ${(length / 1024).toStringAsFixed(1)} KB > ${(maxFileSize / 1024).toStringAsFixed(1)} KB (type=$type, msgId=${msg['id']})',
+                'DEBUG: Media file exceeds max direct sync size ($length > $maxFileSize bytes) for msgId=${msg['id']}. Syncing metadata with requesting_resync status.',
               );
-              continue;
-            }
-
-            // Read file and convert to Base64
-            try {
+              // For files exceeding 100MB, sync metadata so the bubble appears in chat
+              // and the user can stream it chunk-by-chunk via requestFileResync.
+              final fname = msg['fileName']?.toString() ?? file.path.split(RegExp(r'[/\\]')).last;
+              decryptedContent = '__NISABA_OVERSIZED_MEDIA__:$fname';
+            } else {
               final bytes = await file.readAsBytes();
-              final base64String = base64Encode(bytes);
-              decryptedContent =
-                  base64String; // Replace path with actual content
-              debugPrint(
-                'DEBUG: ✓ Converted $type file to Base64: ${(length / 1024).toStringAsFixed(1)} KB -> ${(base64String.length / 1024).toStringAsFixed(1)} KB chars (msgId=${msg['id']})',
-              );
-            } catch (e) {
-              debugPrint(
-                'DEBUG: Error reading media file bytes: $e (path=$decryptedContent, type=$type, msgId=${msg['id']})',
-              );
-              continue;
+              decryptedContent = base64Encode(bytes);
             }
           } catch (e) {
             debugPrint(
-              'DEBUG: Error processing media file: $e (type=$type, msgId=${msg['id']}, content=$decryptedContent)',
+              'DEBUG: Error processing media file for sync: $e (type=$type, msgId=${msg['id']})',
             );
             continue;
           }
+        }
+
+        if (myPrivKey == null) {
+          debugPrint('SECURITY: Cannot export sync message without private key');
+          continue;
         }
 
         // Encrypt for Peer
@@ -5004,27 +5519,12 @@ class ChatRepository {
           request.requesterPublicKey,
         );
 
-        // Create a sync-specific message payload
-        // Create a sync-specific message payload (STRICT SANITIZATION)
         final Map<String, dynamic> syncMsg = {};
-
-        // 1. Strings & IDs
         syncMsg['id'] = msg['id']?.toString() ?? const Uuid().v4();
         syncMsg['senderId'] = msg['senderId']?.toString() ?? myId;
-        syncMsg['type'] = msg['type']?.toString() ?? 'text';
-
-        // 2. CRITICAL FIX: Add encrypted payload (required for decryption on restore)
+        syncMsg['type'] = type;
         syncMsg['payload'] = jsonEncode(encrypted);
 
-        // 2b. SECURITY: Sign the encrypted payload so the receiver can verify
-        // the sync data truly comes from the claimed peer (not a Firestore intruder).
-        final myPrivKey = await CryptoService().getPrivateKeyPem();
-        if (myPrivKey == null) {
-          debugPrint(
-            'SECURITY: Cannot export sync message ${syncMsg['id']} without a private key.',
-          );
-          continue;
-        }
         final sig = _signPayload(syncMsg['payload'] as String, myPrivKey);
         if (sig == null || sig.isEmpty) {
           debugPrint(
@@ -5034,26 +5534,26 @@ class ChatRepository {
         }
         syncMsg['syncSignature'] = sig;
 
-        // 2c. Preserve file metadata so files keep their name/extension after sync
         if (msg['fileName'] != null) {
           syncMsg['fileName'] = msg['fileName']?.toString();
         }
         if (msg['audioDuration'] != null) {
           syncMsg['audioDuration'] = msg['audioDuration'];
         }
-
-        // 3. Add other important fields for proper message reconstruction
         if (msg['timestamp'] != null) {
           syncMsg['timestamp'] = msg['timestamp'];
         }
         if (msg['replyToId'] != null) {
           syncMsg['replyToId'] = msg['replyToId']?.toString();
         }
-        // IMPROVED: Optimize replySnapshot size (limit nested data if too large)
+        if (msg['reactions'] != null && msg['reactions'] is Map) {
+          syncMsg['reactions'] = Map<String, dynamic>.from(
+            msg['reactions'] as Map,
+          );
+        }
         if (msg['replySnapshot'] != null) {
           final replySnap = msg['replySnapshot'];
           if (replySnap is Map) {
-            // Keep only essential fields to reduce size
             final textValue = replySnap['text']?.toString() ?? '';
             final textLength = textValue.length;
             final optimizedReply = <String, dynamic>{
@@ -5064,45 +5564,38 @@ class ChatRepository {
               'senderId': replySnap['senderId'],
               'type': replySnap['type'],
             };
-            // Only include if size is reasonable (rough check)
             final snapJson = jsonEncode(optimizedReply);
             if (snapJson.length < 500) {
-              // Limit reply snapshot to 500 chars
               syncMsg['replySnapshot'] = optimizedReply;
             } else {
-              // If still too large, just keep essential info
               syncMsg['replySnapshot'] = {
                 'id': replySnap['id'],
-                'text': replySnap['text']?.toString().substring(0, 50) ?? '',
+                'text': textLength > 50
+                    ? textValue.substring(0, 50)
+                    : textValue,
                 'type': replySnap['type'] ?? 'text',
               };
             }
-          } else {
-            syncMsg['replySnapshot'] = replySnap;
           }
         }
         if (msg['isRead'] != null) {
           syncMsg['isRead'] = msg['isRead'];
         }
-        // A sync record is historical data, never a pending upload job.
-        // Normalize transient local states before exporting them.
         final exportedStatus = msg['status']?.toString();
         syncMsg['status'] =
             exportedStatus == 'sending' ||
                 exportedStatus == 'pending' ||
                 exportedStatus == 'failed' ||
-                exportedStatus == 'uploading'
+                exportedStatus == 'uploading' ||
+                exportedStatus == 'requesting_resync'
             ? 'sent'
             : (exportedStatus ?? 'sent');
 
         reEncryptedBundle.add(syncMsg);
-      } // End of validMessages loop
+      }
 
       // PHASE 1: SEGMENTATION (Break down large single messages)
-      // IMPROVED: Better segmentation with proper size limits
       final List<Map<String, dynamic>> segmentedBundle = [];
-      // Increased to 400KB to handle encrypted Base64 media better
-      // After encryption, this will be ~450-500KB, still safe for Firestore
       const int maxMsgSize = 400 * 1024; // 400 KB per segment
 
       for (final msg in reEncryptedBundle) {
@@ -5113,15 +5606,10 @@ class ChatRepository {
           if (msgSize <= maxMsgSize) {
             segmentedBundle.add(msg);
           } else {
-            // Split this message!
-            debugPrint(
-              'DEBUG: Segmenting large message ${msg['id']} (Size: $msgSize bytes, ${(msgSize / 1024).toStringAsFixed(1)} KB)',
-            );
             final encodedBytes = utf8.encode(msgJson);
             final totalLen = encodedBytes.length;
             int offset = 0;
             int partIndex = 0;
-            // Calculate total parts
             final totalParts = (totalLen / maxMsgSize).ceil();
             final String originalId = msg['id'].toString();
 
@@ -5130,7 +5618,7 @@ class ChatRepository {
                   ? offset + maxMsgSize
                   : totalLen;
               final subBytes = encodedBytes.sublist(offset, end);
-              final String chunkStr = base64Encode(subBytes); // Safe transport
+              final String chunkStr = base64Encode(subBytes);
 
               segmentedBundle.add({
                 'isSegment': true,
@@ -5138,97 +5626,81 @@ class ChatRepository {
                 'partIndex': partIndex,
                 'totalParts': totalParts,
                 'data': chunkStr,
-                'senderId': myId, // Required for receiver routing
+                'senderId': myId,
                 'timestamp': DateTime.now().millisecondsSinceEpoch,
               });
 
               offset += maxMsgSize;
               partIndex++;
             }
-            debugPrint('DEBUG: Split into $totalParts segments');
           }
         } catch (e) {
           debugPrint('DEBUG: Error segmenting message ${msg['id']}: $e');
-          // Skip this message but continue with others
           continue;
         }
       }
 
       // PHASE 2: BATCHING (Group items into upload batches)
-      // IMPROVED: Better batching with async processing to avoid blocking
-      // Increased to 750KB to handle encrypted content better
       const int maxBatchSize = 750 * 1024; // 750 KB per batch
       List<Map<String, dynamic>> currentBatch = [];
       int currentBatchSize = 0;
       int chunksSent = 0;
 
-      final totalItems = segmentedBundle.length;
-      debugPrint(
-        'DEBUG: Starting p2p sync upload. Total items (after segmentation): $totalItems',
-      );
+      final myPubKey = await CryptoService().getPublicKeyPem();
+      try {
+        await _keyRepo.uploadMyPublicKey();
+      } catch (_) {}
 
-      // Helper function to send a batch (async for better performance)
       Future<void> sendBatch(List<Map<String, dynamic>> batch) async {
-        try {
-          final batchId = const Uuid().v4();
-          final String bundleJson = jsonEncode(batch);
-          final batchSize = utf8.encode(bundleJson).length;
-
-          await _firestore
-              .collection('users')
-              .doc(request.requesterId)
-              .collection('sync_inbox')
-              .doc(batchId)
-              .set({
-                'timestamp': DateTime.now().millisecondsSinceEpoch,
-                'senderId': myId,
-                'sync_bundle_json': bundleJson,
-              });
-          debugPrint(
-            'DEBUG: Sent sync batch $batchId with ${batch.length} items (${(batchSize / 1024).toStringAsFixed(1)} KB)',
-          );
-        } catch (e) {
-          debugPrint('DEBUG: Error sending batch: $e');
-          rethrow;
-        }
+        final batchId = const Uuid().v4();
+        final String bundleJson = jsonEncode(batch);
+        await _firestore
+            .collection('users')
+            .doc(request.requesterId)
+            .collection('sync_inbox')
+            .doc(batchId)
+            .set({
+              'timestamp': DateTime.now().millisecondsSinceEpoch,
+              'senderId': myId,
+              if (myPubKey != null && myPubKey.isNotEmpty)
+                'senderPublicKey': myPubKey,
+              'sync_bundle_json': bundleJson,
+            });
       }
 
-      // Process items in batches
-      for (var i = 0; i < segmentedBundle.length; i++) {
-        final item = segmentedBundle[i];
+      if (segmentedBundle.isEmpty) {
+        // Always send an empty confirmation batch so the requester immediately
+        // knows the conversation is up-to-date without hanging on timeout.
+        await sendBatch(const []);
+        chunksSent = 1;
+      } else {
+        for (var i = 0; i < segmentedBundle.length; i++) {
+          final item = segmentedBundle[i];
+          try {
+            final String itemJson = jsonEncode(item);
+            final int itemSize = utf8.encode(itemJson).length;
 
-        try {
-          final String itemJson = jsonEncode(item);
-          final int itemSize = utf8.encode(itemJson).length;
+            if (currentBatch.isNotEmpty &&
+                (currentBatchSize + itemSize + 2048) > maxBatchSize) {
+              await sendBatch(currentBatch);
+              chunksSent++;
+              currentBatch = [];
+              currentBatchSize = 0;
+            }
 
-          // If adding this message would exceed limit, send current batch
-          if (currentBatch.isNotEmpty &&
-              (currentBatchSize + itemSize + 2048) > maxBatchSize) {
-            // Add safety margin of 2KB for JSON overhead
-            await sendBatch(currentBatch);
-            chunksSent++;
-            currentBatch = [];
-            currentBatchSize = 0;
+            currentBatch.add(item);
+            currentBatchSize += itemSize;
+          } catch (e) {
+            debugPrint('DEBUG: Error processing item $i for batching: $e');
+            continue;
           }
+        }
 
-          currentBatch.add(item);
-          currentBatchSize += itemSize;
-        } catch (e) {
-          debugPrint('DEBUG: Error processing item $i for batching: $e');
-          // Skip this item but continue
-          continue;
+        if (currentBatch.isNotEmpty) {
+          await sendBatch(currentBatch);
+          chunksSent++;
         }
       }
-
-      // Send final batch
-      if (currentBatch.isNotEmpty) {
-        await sendBatch(currentBatch);
-        chunksSent++;
-      }
-
-      debugPrint(
-        'DEBUG: Sync upload completed. Sent $chunksSent batches with $totalItems total items.',
-      );
 
       // 5. Cleanup Request
       await _firestore
@@ -5239,7 +5711,7 @@ class ChatRepository {
           .delete();
 
       debugPrint(
-        'P2P Sync: Completed. Sent $chunksSent batches to ${request.requesterId}',
+        'P2P Sync: Completed. Sent $chunksSent batches (${segmentedBundle.length} items) to ${request.requesterId}',
       );
     } catch (e) {
       debugPrint('P2P Sync Error: $e');
@@ -5253,11 +5725,14 @@ class ChatRepository {
     String docId,
   ) async {
     try {
-      _syncStatusController.add(SyncStatus.downloading);
+      _syncRequestTimeoutTimer?.cancel();
+      _emitSyncState(
+        SyncStatus.downloading,
+        message: 'جاري استلام وفك تشفير الحزم الآمنة...',
+      );
 
       List<Map<String, dynamic>> rawItems = [];
 
-      // Handle JSON String Bundle (New format)
       if (data['sync_bundle_json'] != null) {
         try {
           final List<dynamic> decoded = jsonDecode(data['sync_bundle_json']);
@@ -5265,9 +5740,7 @@ class ChatRepository {
         } catch (e) {
           debugPrint('Error decoding sync_bundle_json: $e');
         }
-      }
-      // Handle Legacy Array (Fallback)
-      else if (data['messages'] != null) {
+      } else if (data['messages'] != null) {
         rawItems = List<Map<String, dynamic>>.from(data['messages']);
       }
 
@@ -5280,13 +5753,14 @@ class ChatRepository {
             .collection('sync_inbox')
             .doc(docId)
             .delete();
+        _emitSyncState(SyncStatus.idle);
         return;
       }
 
       final roomId = _getRoomId(myId, senderId);
+
       // Conversation deletion is a local user decision. Do not decrypt, write
-      // files, or recreate the conversation when its encrypted tombstone is
-      // present. The inbox document can be safely acknowledged/removed.
+      // files, or recreate the conversation when its tombstone is active.
       if (await _local.isConversationDeleted(myId, roomId)) {
         debugPrint(
           'P2P Sync: Ignoring bundle for locally deleted chat $roomId',
@@ -5297,15 +5771,15 @@ class ChatRepository {
             .collection('sync_inbox')
             .doc(docId)
             .delete();
+        _emitSyncState(SyncStatus.idle);
         return;
       }
 
+      final clearedAt = await _local.getConversationClearedAt(myId, roomId);
+      final deletedIds = await _local.getDeletedMessageIds(myId, roomId);
       final myPrivateKey = await CryptoService().getPrivateKeyPem();
 
       int restoredCount = 0;
-      if (rawItems.isNotEmpty) {
-        _syncStatusController.add(SyncStatus.restoring);
-      }
 
       // RECONSTRUCTION LOGIC
       final List<Map<String, dynamic>> finalMessagesToProcess = [];
@@ -5313,13 +5787,12 @@ class ChatRepository {
       for (final item in rawItems) {
         try {
           if (item['isSegment'] == true) {
-            final String originalId = item['originalId'];
-            final int partIndex = item['partIndex'];
-            final int totalParts = item['totalParts'];
-            final String chunkData = item['data'];
+            final String originalId = item['originalId'].toString();
+            final int partIndex = _asInt(item['partIndex']) ?? 0;
+            final int totalParts = _asInt(item['totalParts']) ?? 1;
+            final String chunkData = item['data'].toString();
 
             if (!_pendingSegments.containsKey(originalId)) {
-              // Prune stale partial messages (older than 10 min) to avoid leaks
               final cutoff = DateTime.now()
                   .subtract(const Duration(minutes: 10))
                   .millisecondsSinceEpoch;
@@ -5327,7 +5800,7 @@ class ChatRepository {
                 (_, v) => (v['timestamp'] as int? ?? 0) < cutoff,
               );
               _pendingSegments[originalId] = {
-                'parts': <int, String>{}, // Map index -> data
+                'parts': <int, String>{},
                 'total': totalParts,
                 'received': 0,
                 'timestamp': DateTime.now().millisecondsSinceEpoch,
@@ -5342,13 +5815,16 @@ class ChatRepository {
               buffer['received'] = (buffer['received'] as int) + 1;
             }
 
-            // Check if complete
+            _emitSyncState(
+              SyncStatus.downloading,
+              current: buffer['received'] as int,
+              total: totalParts,
+              message:
+                  'جاري تجميع ملف مشفر كبير (${buffer['received']}/$totalParts)...',
+            );
+
             if ((buffer['received'] as int) == totalParts) {
-              // Reassemble!
               try {
-                debugPrint(
-                  'DEBUG: Reassembling message $originalId from $totalParts parts...',
-                );
                 final StringBuffer fullPayloadBase64 = StringBuffer();
                 for (int i = 0; i < totalParts; i++) {
                   fullPayloadBase64.write(parts[i]);
@@ -5363,17 +5839,12 @@ class ChatRepository {
                 );
 
                 finalMessagesToProcess.add(reconstructedMsg);
-                debugPrint(
-                  'DEBUG: Successfully reassembled message $originalId',
-                );
               } catch (e) {
                 debugPrint('ERROR reassembling message $originalId: $e');
               }
-              // Cleanup
               _pendingSegments.remove(originalId);
             }
           } else {
-            // Normal message
             finalMessagesToProcess.add(item);
           }
         } catch (e) {
@@ -5381,153 +5852,187 @@ class ChatRepository {
         }
       }
 
-      // Sort messages by timestamp (oldest first) to ensure correct order
+      // If this batch only contained partial segments and more segments are still
+      // incoming, delete this batch document and wait for the remaining parts.
+      if (rawItems.isNotEmpty &&
+          finalMessagesToProcess.isEmpty &&
+          _pendingSegments.isNotEmpty) {
+        await _firestore
+            .collection('users')
+            .doc(myId)
+            .collection('sync_inbox')
+            .doc(docId)
+            .delete();
+        return;
+      }
+
+      // Sort messages by timestamp (oldest first)
       finalMessagesToProcess.sort((a, b) {
         final tsA = _asInt(a['timestamp']) ?? 0;
         final tsB = _asInt(b['timestamp']) ?? 0;
         return tsA.compareTo(tsB);
       });
 
-      debugPrint(
-        'DEBUG: Processing ${finalMessagesToProcess.length} messages for restoration',
-      );
-
-      // IMPROVED: Process messages with better error handling and batch saving
       final List<Map<String, dynamic>> messagesToSave = [];
+      final rtdbSenderKey = await _keyRepo.getUserPublicKey(senderId);
+      final bundleSenderKey = data['senderPublicKey']?.toString();
+      final syncSenderKey =
+          (rtdbSenderKey != null && rtdbSenderKey.trim().isNotEmpty)
+              ? rtdbSenderKey
+              : bundleSenderKey;
+      final totalToProcess = finalMessagesToProcess.length;
 
-      // Fetch the sender's public key ONCE per bundle for signature checks.
-      final syncSenderKey = await _keyRepo.getUserPublicKey(senderId);
+      if (totalToProcess > 0) {
+        _emitSyncState(
+          SyncStatus.restoring,
+          current: 0,
+          total: totalToProcess,
+          message: 'جاري استعادة الرسائل والوسائط (0/$totalToProcess)...',
+        );
+      }
 
-      for (final syncMsg in finalMessagesToProcess) {
-        // Validate message ID is present
-        if (syncMsg['id'] == null || syncMsg['senderId'] == null) {
-          debugPrint(
-            'DEBUG: Skipping sync message with missing id or senderId',
-          );
+      for (int idx = 0; idx < finalMessagesToProcess.length; idx++) {
+        final syncMsg = finalMessagesToProcess[idx];
+        final msgId = syncMsg['id']?.toString() ?? '';
+        if (msgId.isEmpty || syncMsg['senderId'] == null) {
           continue;
         }
 
-        // Never manufacture a current timestamp for history. That would move
-        // an old message as if it were newly sent.
         final normalizedTimestamp = _asInt(syncMsg['timestamp']);
         if (normalizedTimestamp == null || normalizedTimestamp <= 0) {
-          debugPrint(
-            'DEBUG: Skipping sync message ${syncMsg['id']} with invalid timestamp',
-          );
           continue;
         }
         syncMsg['timestamp'] = normalizedTimestamp;
 
-        // A restored record is history, not an outgoing queue item.
+        // 1. PERMANENT TOMBSTONE & CUTOFF GUARD:
+        // Never restore a message deleted locally or older than a local chat clear/delete cutoff.
+        if (clearedAt > 0 && normalizedTimestamp <= clearedAt) {
+          debugPrint(
+            'P2P Sync: Skipping message $msgId older than local clear cutoff ($normalizedTimestamp <= $clearedAt)',
+          );
+          continue;
+        }
+        if (deletedIds.contains(msgId) ||
+            await _local.isMessageDeletedForever(myId, roomId, msgId)) {
+          debugPrint(
+            'P2P Sync: Skipping permanently deleted message $msgId',
+          );
+          continue;
+        }
+
+        // 2. STRICT TYPE GUARD (Prevent control packets or ghost bubbles)
+        final rawType = syncMsg['type']?.toString() ?? 'text';
+        if (!['text', 'image', 'audio', 'voice', 'file'].contains(rawType) &&
+            !_isAttachmentType(rawType)) {
+          debugPrint('P2P Sync: Skipping non-chat message type $rawType');
+          continue;
+        }
+
         final restoredSenderId = syncMsg['senderId']?.toString();
         syncMsg['status'] = restoredSenderId == myId ? 'sent' : 'read';
         syncMsg['isRead'] = true;
 
-        // TOMBSTONE GUARD (all types): never resurrect a message I deleted locally.
-        // Previously only media was protected, so deleted texts came back after sync.
+        // 3. Check existing message in Hive
+        Map<String, dynamic>? existingMsg;
         try {
-          final existingMsg = await _local.getMessageRaw(
-            myId,
-            roomId,
-            syncMsg['id'].toString(),
-          );
+          existingMsg = await _local.getMessageRaw(myId, roomId, msgId);
           if (existingMsg != null && existingMsg['isDeleted'] == true) {
-            debugPrint(
-              'DEBUG: Skipping sync for locally deleted message ${syncMsg['id']}',
-            );
+            await _local.addDeletedMessageIds(myId, roomId, [msgId]);
             continue;
           }
-        } catch (_) {
-          // If the check fails, continue processing (fail-open for availability)
-        }
+        } catch (_) {}
 
-        // SECURITY: Every synchronized record must be signed by the peer.
-        // Do not accept unsigned or unverifiable history data from Firestore.
+        // 4. SECURITY: Verify peer's RSA signature on the encrypted sync payload
         final syncSig = syncMsg['syncSignature'] as String?;
         if (syncSig == null || syncSig.isEmpty || syncSenderKey == null) {
           debugPrint(
-            'SECURITY ALERT: Missing sync signature/key for message ${syncMsg['id']}. Skipping.',
+            'SECURITY ALERT: Missing sync signature/key for message $msgId. Skipping.',
           );
           continue;
         }
-        final isValid = CryptoService().verifyString(
+        bool isValid = CryptoService().verifyString(
           syncMsg['payload'].toString(),
           syncSig,
           syncSenderKey,
         );
+        if (!isValid &&
+            bundleSenderKey != null &&
+            bundleSenderKey.isNotEmpty &&
+            bundleSenderKey != syncSenderKey) {
+          isValid = CryptoService().verifyString(
+            syncMsg['payload'].toString(),
+            syncSig,
+            bundleSenderKey,
+          );
+        }
         if (!isValid) {
           debugPrint(
-            'SECURITY ALERT: Invalid sync signature for message ${syncMsg['id']} from $senderId. Skipping.',
+            'SECURITY ALERT: Invalid sync signature for message $msgId from $senderId. Skipping.',
           );
           continue;
         }
 
-        // Decrypt the payload
         final payloadRaw = syncMsg['payload'];
         if (payloadRaw == null || payloadRaw.toString().isEmpty) {
-          debugPrint(
-            'DEBUG: Skipping sync message ${syncMsg['id']} - missing payload',
-          );
           continue;
         }
 
         try {
-          final encryptedMap = jsonDecode(payloadRaw);
-          final decryptedContent = await EncryptionHelper.decryptMessage(
+          _emitSyncState(
+            SyncStatus.restoring,
+            current: idx + 1,
+            total: totalToProcess,
+            message:
+                'جاري استعادة الرسائل والوسائط (${idx + 1}/$totalToProcess)...',
+          );
+
+          final encryptedMap = Map<String, dynamic>.from(
+            jsonDecode(payloadRaw.toString()) as Map,
+          );
+          final decryptedContent = await _attemptDecryption(
             encryptedMap,
             myPrivateKey!,
           );
 
-          // Restore content fields based on type
-          if (syncMsg['type'] == 'text') {
+          if (rawType == 'text') {
             syncMsg['text'] = decryptedContent;
-          } else if (_isMediaMessageType(
-            syncMsg['type']?.toString() ?? 'file',
-          )) {
-            // Decode by content, not by path characters. '/' and '+' are valid
-            // Base64 characters, so a path-character heuristic loses files.
-            final decodedBytes = _tryDecodeBase64(decryptedContent);
-            final isBase64 =
-                decodedBytes != null && decryptedContent.length > 16;
+          } else if (_isMediaMessageType(rawType)) {
+            if (decryptedContent.startsWith('__NISABA_OVERSIZED_MEDIA__:')) {
+              final rawName = decryptedContent.substring('__NISABA_OVERSIZED_MEDIA__:'.length);
+              syncMsg['fileName'] = rawName;
+              syncMsg['status'] = 'requesting_resync';
+              syncMsg['text'] = '';
+              _setAttachmentPath(syncMsg, rawType, rawName);
+            } else {
+              final decodedBytes = _tryDecodeBase64(decryptedContent);
+              final isBase64 =
+                  decodedBytes != null && decryptedContent.length > 16;
 
             if (isBase64) {
-              // --- Prevent Resurrecting Locally Deleted Files ---
-              final existingMsg = await _local.getMessageRaw(
-                myId,
-                roomId,
-                syncMsg['id'],
-              );
               bool skipFileWrite = false;
 
               if (existingMsg != null) {
-                if (existingMsg['isDeleted'] == true) {
-                  debugPrint(
-                    'DEBUG: Skipping media restore for locally deleted message ${syncMsg['id']}',
-                  );
-                  continue; // Do not process or save this message at all
-                }
+                final existingPath =
+                    (existingMsg['imageUrl'] ??
+                            existingMsg['audioUrl'] ??
+                            existingMsg['fileUrl'])
+                        ?.toString() ??
+                    '';
+                final existingFile = await _resolveLocalMediaFile(existingPath);
 
-                // If it exists but we didn't explicitly request a resync, don't overwrite the file
-                // This prevents re-downloading files the user deliberately deleted from local storage
-                if (existingMsg['status'] != 'requesting_resync') {
-                  debugPrint(
-                    'DEBUG: Skipping media write for ${syncMsg['id']} (not requesting resync)',
-                  );
-                  syncMsg['imageUrl'] = existingMsg['imageUrl'];
-                  syncMsg['audioUrl'] = existingMsg['audioUrl'];
-                  syncMsg['fileUrl'] = existingMsg['fileUrl'];
+                // Only skip writing if the local media file ACTUALLY EXISTS on disk
+                // and the user did not explicitly request a resync.
+                if (existingFile != null &&
+                    existingMsg['status'] != 'requesting_resync') {
+                  _setAttachmentPath(syncMsg, rawType, existingFile.path);
                   skipFileWrite = true;
                 }
               }
 
-              if (skipFileWrite) {
-                // Since we skipped writing the file, we still want to save the metadata (e.g. read status)
-                // but we don't execute the try-catch block below
-              } else {
+              if (!skipFileWrite) {
                 try {
-                  final bytes = decodedBytes!;
+                  final bytes = decodedBytes;
                   final appDir = await getApplicationDocumentsDirectory();
-                  // Preserve a safe extension for all attachment types.
                   String extension = 'bin';
                   final rawFileName = syncMsg['fileName']?.toString();
                   if (rawFileName != null && rawFileName.contains('.')) {
@@ -5539,9 +6044,8 @@ class ChatRepository {
                       extension = candidate;
                     }
                   }
-                  if (syncMsg['type'] == 'image') extension = 'jpg';
-                  if (syncMsg['type'] == 'audio' ||
-                      syncMsg['type'] == 'voice') {
+                  if (rawType == 'image') extension = 'jpg';
+                  if (rawType == 'audio' || rawType == 'voice') {
                     extension = 'm4a';
                   }
 
@@ -5549,116 +6053,69 @@ class ChatRepository {
                       'synced_${DateTime.now().millisecondsSinceEpoch}_${const Uuid().v4()}.$extension';
                   final localFile = File('${appDir.path}/$filename');
 
-                  await localFile.writeAsBytes(bytes);
+                  await localFile.writeAsBytes(bytes, flush: true);
 
-                  // Verify file was written successfully
                   if (await localFile.exists()) {
-                    final fileSize = await localFile.length();
-                    debugPrint(
-                      'DEBUG: ✓ Restored ${syncMsg['type']} file to ${localFile.path} (${(fileSize / 1024).toStringAsFixed(1)} KB)',
-                    );
-
-                    // Update the message with the NEW local path (use absolute path)
                     _setAttachmentPath(
                       syncMsg,
-                      syncMsg['type']?.toString() ?? 'file',
+                      rawType,
                       localFile.absolute.path,
-                    );
-                  } else {
-                    debugPrint(
-                      'DEBUG: ✗ Failed to restore ${syncMsg['type']} - file not created',
-                    );
-                    // Fallback: keep the content in the correct attachment field.
-                    _setAttachmentPath(
-                      syncMsg,
-                      syncMsg['type']?.toString() ?? 'file',
-                      decryptedContent,
                     );
                   }
                 } catch (e) {
-                  debugPrint('DEBUG: ✗ Error decoding Base64 media: $e');
-                  // Fallback: keep original string (might be a legacy path).
-                  _setAttachmentPath(
-                    syncMsg,
-                    syncMsg['type']?.toString() ?? 'file',
-                    decryptedContent,
-                  );
+                  debugPrint('DEBUG: ✗ Error writing synced media file: $e');
                 }
-              } // Close the else block
+              }
             } else {
-              // Should be a path, but likely invalid on this device.
-              debugPrint(
-                'DEBUG: Media content is not Base64 (length=${decryptedContent.length}, contains path chars=${decryptedContent.contains('/') || decryptedContent.contains('\\')})',
-              );
-              _setAttachmentPath(
-                syncMsg,
-                syncMsg['type']?.toString() ?? 'file',
-                decryptedContent,
-              );
+              // Legacy path fallback: only set if it resolves locally
+              final resolved = await _resolveLocalMediaFile(decryptedContent);
+              if (resolved != null) {
+                _setAttachmentPath(syncMsg, rawType, resolved.path);
+              }
             }
           }
+        }
 
-          // Remove payload after decryption to save space (content is now in text/imageUrl/audioUrl)
-          // Do not persist malformed payloads as blank text bubbles.
+          // Preserve local reactions if the incoming sync record doesn't have any
+          if (existingMsg != null &&
+              existingMsg['reactions'] != null &&
+              syncMsg['reactions'] == null) {
+            syncMsg['reactions'] = existingMsg['reactions'];
+          }
+
+          // Final validation: never save blank text or attachment-less media bubbles
           final restoredType = syncMsg['type']?.toString() ?? 'text';
           final restoredText = syncMsg['text']?.toString() ?? '';
           final hasRestoredAttachment =
-              syncMsg['imageUrl']?.toString().isNotEmpty == true ||
-              syncMsg['audioUrl']?.toString().isNotEmpty == true ||
-              syncMsg['fileUrl']?.toString().isNotEmpty == true;
+              syncMsg['imageUrl']?.toString().trim().isNotEmpty == true ||
+              syncMsg['audioUrl']?.toString().trim().isNotEmpty == true ||
+              syncMsg['fileUrl']?.toString().trim().isNotEmpty == true;
           if ((restoredType == 'text' && restoredText.trim().isEmpty) ||
               (restoredType != 'text' && !hasRestoredAttachment)) {
             debugPrint(
-              'DEBUG: Skipping empty/malformed sync message ${syncMsg['id']} (type=$restoredType)',
+              'DEBUG: Skipping empty/malformed sync message $msgId (type=$restoredType)',
             );
             continue;
           }
+
           syncMsg['type'] = restoredType;
           syncMsg.remove('payload');
+          syncMsg.remove('syncSignature');
 
-          // DEBUG: Log imageUrl for images to verify it's set correctly
-          if (syncMsg['type'] == 'image' && syncMsg['imageUrl'] != null) {
-            debugPrint(
-              'DEBUG: ✓ Message ${syncMsg['id']} - imageUrl set to: ${syncMsg['imageUrl']}',
-            );
-            // Verify file exists
-            try {
-              final imgFile = File(syncMsg['imageUrl']);
-              if (await imgFile.exists()) {
-                final size = await imgFile.length();
-                debugPrint(
-                  'DEBUG: ✓ Image file exists: ${(size / 1024).toStringAsFixed(1)} KB',
-                );
-              } else {
-                debugPrint(
-                  'DEBUG: ✗ Image file does NOT exist at path: ${syncMsg['imageUrl']}',
-                );
-              }
-            } catch (e) {
-              debugPrint('DEBUG: ✗ Error checking image file: $e');
-            }
-          }
-
-          // Add to batch for saving (more efficient than saving one by one)
           messagesToSave.add(syncMsg);
           restoredCount++;
         } catch (e) {
           debugPrint(
-            'DEBUG: Error decrypting/processing sync message ${syncMsg['id']}: $e',
+            'DEBUG: Error decrypting/processing sync message $msgId: $e',
           );
-          // Skip this message but continue with others
           continue;
         }
       }
 
-      // IMPROVED: Batch save messages for better performance
+      // Batch save restored messages
       if (messagesToSave.isNotEmpty) {
-        debugPrint(
-          'DEBUG: Saving ${messagesToSave.length} restored messages...',
-        );
         try {
-          // Save messages in batches to avoid overwhelming the system
-          const batchSize = 10; // Save 10 messages at a time
+          const batchSize = 10;
           for (int i = 0; i < messagesToSave.length; i += batchSize) {
             final batch = messagesToSave.sublist(
               i,
@@ -5666,38 +6123,25 @@ class ChatRepository {
                   ? i + batchSize
                   : messagesToSave.length,
             );
-
-            // Save batch in parallel (non-blocking)
             await Future.wait(
               batch.map((msg) => _local.saveMessage(myId, roomId, msg)),
             );
-
-            // Small delay between batches to prevent overwhelming the system
             if (i + batchSize < messagesToSave.length) {
               await Future.delayed(const Duration(milliseconds: 10));
             }
           }
-          debugPrint('DEBUG: Successfully saved all restored messages');
         } catch (e) {
-          debugPrint('DEBUG: Error batch saving messages: $e');
-          // Fallback: try saving individually
           for (final msg in messagesToSave) {
             try {
               await _local.saveMessage(myId, roomId, msg);
-            } catch (e2) {
-              debugPrint(
-                'DEBUG: Error saving individual message ${msg['id']}: $e2',
-              );
-            }
+            } catch (_) {}
           }
         }
       }
 
-      // Update the conversation preview only after a successful restore. The
-      // deleted-conversation guard above makes this safe, while still allowing
-      // a genuinely missing chat to be restored from a trusted peer.
-      if (restoredCount > 0 && finalMessagesToProcess.isNotEmpty) {
-        final lastMsg = finalMessagesToProcess.last;
+      // Update conversation preview using the newest restored message
+      if (restoredCount > 0 && messagesToSave.isNotEmpty) {
+        final lastMsg = messagesToSave.last;
         final lastType = lastMsg['type']?.toString() ?? 'text';
         final preview = lastType == 'image'
             ? '📷 صورة'
@@ -5718,6 +6162,7 @@ class ChatRepository {
           preview,
           ts,
           incrementUnread: false,
+          allowReopen: true,
         );
       }
 
@@ -5730,15 +6175,28 @@ class ChatRepository {
           .delete();
 
       debugPrint('P2P Sync: Restored $restoredCount messages.');
-      _syncStatusController.add(SyncStatus.completed);
+      _emitSyncState(
+        SyncStatus.completed,
+        current: restoredCount,
+        total: restoredCount,
+        message: restoredCount > 0
+            ? 'تمت استعادة $restoredCount رسالة/ملف بنجاح ✓'
+            : 'المحادثة محدّثة بالكامل ✓',
+      );
 
-      // Reset to idle after a delay
-      Future.delayed(const Duration(seconds: 3), () {
-        _syncStatusController.add(SyncStatus.idle);
+      // Reset to idle after a short delay
+      Future.delayed(const Duration(milliseconds: 2500), () {
+        _emitSyncState(SyncStatus.idle);
       });
     } catch (e) {
       debugPrint('P2P Sync Error (Incoming): $e');
-      _syncStatusController.add(SyncStatus.error);
+      _emitSyncState(
+        SyncStatus.error,
+        message: 'حدث خطأ أثناء استعادة بعض الرسائل',
+      );
+      Future.delayed(const Duration(seconds: 3), () {
+        _emitSyncState(SyncStatus.idle);
+      });
     }
   }
 

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../core/services/device_session_service.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/services/notification_watcher.dart';
+import '../../../core/services/remote_config_service.dart';
 import '../services/auth_service.dart';
 import 'welcome_screen.dart';
 import 'verify_email_screen.dart';
@@ -15,6 +17,12 @@ class AuthWrapper extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final configAsync = ref.watch(globalAppConfigProvider);
+    final config = configAsync.valueOrNull;
+    if (config != null && config.maintenanceMode) {
+      return MaintenanceScreen(message: config.maintenanceMessage);
+    }
+
     final authStateAsync = ref.watch(authStateProvider);
 
     return authStateAsync.when(
@@ -49,8 +57,53 @@ class AuthWrapper extends ConsumerWidget {
               }
 
               if (snapshot.hasData && snapshot.data!.exists) {
+                final userData = snapshot.data!.data() as Map<String, dynamic>?;
+                if (userData?['isBanned'] == true) {
+                  final reason =
+                      (userData?['banReason'] as String?)?.isNotEmpty == true
+                      ? userData!['banReason'] as String
+                      : 'تم تعليق هذا الحساب من قبل الإدارة.';
+                  return Scaffold(
+                    body: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.block,
+                              size: 72,
+                              color: Colors.red,
+                            ),
+                            const SizedBox(height: 16),
+                            const Text(
+                              'الحساب معلق',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(reason, textAlign: TextAlign.center),
+                            const SizedBox(height: 20),
+                            ElevatedButton.icon(
+                              onPressed: () =>
+                                  ref.read(authServiceProvider).signOut(),
+                              icon: const Icon(Icons.logout),
+                              label: const Text('تسجيل الخروج'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
                 // Profile Exists & Email Verified -> Go Home
                 NotificationService().saveTokenToDatabase();
+                DeviceSessionService.instance.syncSessionAndListen(
+                  uid: user.uid,
+                );
                 return const NotificationWatcher(child: HomeScreen());
               }
 

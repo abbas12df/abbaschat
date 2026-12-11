@@ -1,15 +1,19 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../security/crypto_service.dart';
+import '../security/encryption_helper.dart';
 
 // Background Handler (Must be top-level)
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   debugPrint("Handling a background message: ${message.messageId}");
+  await NotificationService().handleIncomingPush(message, fromBackground: true);
 }
 
 class NotificationService {
@@ -25,19 +29,19 @@ class NotificationService {
   // (We'll pass settings dynamically in showNotification methods)
 
   bool _isInitialized = false;
+  bool _localInitialized = false;
 
-  Future<void> initialize() async {
-    if (_isInitialized) return;
-    
-    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) {
-      _isInitialized = true;
+  /// Initializes the local notification plugin & Android channel.
+  /// Safe to call from both the main isolate and background isolates.
+  Future<void> ensureLocalNotificationsInitialized() async {
+    if (_localInitialized) return;
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) {
+      _localInitialized = true;
       return;
     }
 
-    // 1. Request Permissions
-    await _requestPermission();
-
-    // 2. Setup Local Notifications
     const androidSettings = AndroidInitializationSettings(
       '@mipmap/ic_launcher',
     );
@@ -50,12 +54,10 @@ class NotificationService {
     await _localNotifications.initialize(
       initSettings,
       onDidReceiveNotificationResponse: (response) {
-        // Handle notification tap
         debugPrint("Notification tapped with payload: ${response.payload}");
       },
     );
 
-    // Explicitly create the channel for Android
     final androidImplementation = _localNotifications
         .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin
@@ -70,27 +72,112 @@ class NotificationService {
           playSound: true,
         ),
       );
+    }
 
-      // Request permission explicitly here too for Android 13+ local notifications
-      await androidImplementation.requestNotificationsPermission();
+    _localInitialized = true;
+  }
+
+  /// Decrypts an E2EE push payload locally using the device's private key
+  /// and displays a local notification. Vercel and FCM never see plaintext.
+  Future<void> handleIncomingPush(
+    RemoteMessage message, {
+    required bool fromBackground,
+  }) async {
+    final type = message.data['type'];
+    final isAdminBroadcast =
+        type == 'e2ee_admin_broadcast' || type == 'admin_broadcast';
+
+    // In foreground, chat notifications are handled by NotificationWatcher
+    // (which checks activeRoomId), so only display admin broadcasts here.
+    if (!fromBackground && !isAdminBroadcast) {
+      return;
+    }
+
+    await ensureLocalNotificationsInitialized();
+
+    final encryptedPush = message.data['encrypted_push'];
+    if (encryptedPush is String && encryptedPush.isNotEmpty) {
+      try {
+        final bundle = jsonDecode(encryptedPush) as Map<String, dynamic>;
+        final crypto = CryptoService();
+        final candidateKeys = <String>[];
+        final currentKey = await crypto.getPrivateKeyPem();
+        if (currentKey != null && currentKey.isNotEmpty) {
+          candidateKeys.add(currentKey);
+        }
+        candidateKeys.addAll(await crypto.getArchivedPrivateKeys());
+
+        for (final keyPem in candidateKeys) {
+          try {
+            final plaintext = await EncryptionHelper.decryptMessage(
+              bundle,
+              keyPem,
+            );
+            final payload = jsonDecode(plaintext) as Map<String, dynamic>;
+            final title = (payload['title'] ?? 'رسالة جديدة').toString();
+            final body = (payload['body'] ?? '').toString();
+            if (body.isNotEmpty || title.isNotEmpty) {
+              await showNotification(title, body);
+              return;
+            }
+          } catch (_) {
+            // Try next archived key if key rotation happened.
+          }
+        }
+      } catch (e) {
+        debugPrint('Failed to decrypt E2EE push payload: $e');
+      }
+
+      // Generic fallback if decryption fails so notification is still delivered
+      // without ever leaking plaintext over the relay.
+      await showNotification('إشعار جديد', 'لديك رسالة مشفرة جديدة');
+      return;
+    }
+
+    // Legacy plaintext admin broadcast fallback
+    if (isAdminBroadcast) {
+      final title = message.notification?.title ?? 'إشعار من الإدارة';
+      final body = message.notification?.body ?? '';
+      if (body.isNotEmpty) {
+        await showNotification(title, body);
+      }
+    }
+  }
+
+  Future<void> initialize() async {
+    if (_isInitialized) return;
+    
+    if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) {
+      _isInitialized = true;
+      return;
+    }
+
+    // 1. Request Permissions (safe timeout so startup never hangs)
+    try {
+      await _requestPermission().timeout(const Duration(seconds: 4));
+    } catch (_) {}
+
+    // 2. Setup Local Notifications & Channel
+    await ensureLocalNotificationsInitialized();
+    final androidImplementation = _localNotifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    if (androidImplementation != null) {
+      try {
+        await androidImplementation
+            .requestNotificationsPermission()
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
     }
 
     // 3. Setup Background Handler
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
     // 4. Foreground Message Handler
-    // NOTE: We don't show notifications here directly.
-    // Instead, we rely on NotificationWatcher which checks if user is in active chat.
-    // This prevents notifications from showing when user is inside the chat room.
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
       debugPrint('Got a message whilst in the foreground!');
-      debugPrint('Foreground message received.');
-
-      // Suppress notifications when in foreground - NotificationWatcher handles this
-      // This prevents duplicate notifications and ensures proper activeRoomId checking
-      debugPrint(
-        'Foreground message received - NotificationWatcher will handle notification display',
-      );
+      await handleIncomingPush(message, fromBackground: false);
     });
 
     _isInitialized = true;

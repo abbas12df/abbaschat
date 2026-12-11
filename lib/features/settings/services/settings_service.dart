@@ -50,6 +50,20 @@ class SettingsService {
   bool get readReceipts =>
       _getBool('privacy_read_receipts', defaultValue: true);
 
+  // Group invitations privacy: 'everyone', 'contacts', 'nobody'
+  Future<void> setGroupAddPermission(String value) async {
+    final uid = _uid;
+    if (uid == null) return;
+    await _local.saveUserSetting(uid, 'privacy_group_add', value);
+  }
+
+  String get groupAddPermission {
+    final uid = _uid;
+    if (uid == null) return 'everyone';
+    return _local.getUserSetting(uid, 'privacy_group_add') as String? ??
+        'everyone';
+  }
+
   // --- Security ---
   Future<void> setAppLock(bool value) async {
     final box = Hive.box('global_app_settings');

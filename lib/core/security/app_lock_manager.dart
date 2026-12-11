@@ -97,26 +97,38 @@ class _AppLockManagerState extends ConsumerState<AppLockManager>
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        widget.child,
-        if (_isLocked)
-          Positioned.fill(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: const Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.lock, size: 64, color: Colors.grey),
-                    SizedBox(height: 16),
-                    Text('التطبيق مقفل', style: TextStyle(fontSize: 20)),
-                  ],
-                ),
+    return PopScope(
+      canPop: !_isLocked,
+      child: Stack(
+        children: [
+          ExcludeSemantics(
+            excluding: _isLocked,
+            child: FocusScope(
+              canRequestFocus: !_isLocked,
+              child: AbsorbPointer(
+                absorbing: _isLocked,
+                child: widget.child,
               ),
             ),
           ),
-      ],
+          if (_isLocked)
+            Positioned.fill(
+              child: Container(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: const Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.lock, size: 64, color: Colors.grey),
+                      SizedBox(height: 16),
+                      Text('التطبيق مقفل', style: TextStyle(fontSize: 20)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

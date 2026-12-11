@@ -9,8 +9,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/responsive_utils.dart';
 import '../../../core/widgets/connection_status_bar.dart';
 import '../../ai_assistant/screens/ai_chat_screen.dart';
+import '../../ai_assistant/screens/ai_studio_screen.dart';
 import '../../ai_assistant/screens/image_generator_screen.dart';
 import '../../ai_assistant/screens/qwen_chat_screen.dart';
+import '../../contacts/screens/contacts_screen.dart';
 import '../../profile/screens/profile_screen.dart';
 import '../../settings/screens/settings_screen.dart';
 import '../models/chat_room.dart';
@@ -35,12 +37,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final ScrollController _channelsScrollController = ScrollController();
   final TextEditingController _mobileSearchController = TextEditingController();
   int _selectedChannelIndex = 0;
+  int _mobileTabIndex = 0;
   String _mobileSearchQuery = '';
   String _selectedMobileCategory = _mobileAllCategory;
 
   static const String _mobileAllCategory = '__all__';
-  static const String _mobileDirectCategory = 'Direct chats';
-  static const String _mobileUncategorized = 'Uncategorized';
+  static const String _mobileUnreadCategory = '__unread__';
+  static const String _mobileDirectCategory = '__direct__';
+  static const String _mobileGroupsCategory = '__groups__';
+  static const String _mobileUncategorized = '__uncategorized__';
 
   @override
   void initState() {
@@ -54,94 +59,235 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     super.dispose();
   }
 
+  int _calculateTotalUnread(List<ChatRoom> chats) {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUserId == null) return 0;
+    int sum = 0;
+    for (final chat in chats) {
+      sum += chat.unreadCounts[currentUserId] ?? 0;
+    }
+    return sum;
+  }
+
   @override
   Widget build(BuildContext context) {
     final chatsAsync = ref.watch(userChatsProvider);
     final isLargeScreen = ResponsiveUtils.isLargeScreen(context);
+    final chatsList = chatsAsync.valueOrNull ?? const <ChatRoom>[];
+    final totalUnread = _calculateTotalUnread(chatsList);
 
     return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Image.asset(
-              'assets/images/app_logo_transparent.png',
-              width: 28,
-              height: 28,
-              errorBuilder: (_, __, ___) => Icon(
-                Icons.shield_rounded,
-                color: Theme.of(context).colorScheme.primary,
-                size: 28,
-              ),
+      appBar: _buildAppBar(isLargeScreen),
+      body: isLargeScreen
+          ? Column(
+              children: [
+                const ConnectionStatusBar(),
+                Expanded(
+                  child: chatsAsync.when(
+                    data: (chats) {
+                      if (chats.isEmpty) {
+                        return _buildEmptyState();
+                      }
+                      return _buildLargeScreenHub(chats);
+                    },
+                    error: (err, stack) => _AutoRetryErrorWidget(
+                      onRetry: () => ref.invalidate(userChatsProvider),
+                    ),
+                    loading: () => const ChatListSkeleton(),
+                  ),
+                ),
+              ],
+            )
+          : IndexedStack(
+              index: _mobileTabIndex,
+              children: [
+                _buildMobileChatsTab(chatsAsync),
+                const ContactsScreen(isEmbedded: true),
+                const AiStudioScreen(isEmbedded: true),
+                const SettingsScreen(isEmbedded: true),
+              ],
             ),
-            const SizedBox(width: 10),
-            const Text('Nisaba'),
-          ],
-        ),
-        leading: Padding(
-          padding: const EdgeInsets.all(8),
-          child: InkWell(
-            onTap: () => _push(const ProfileScreen()),
-            borderRadius: BorderRadius.circular(40),
-            child: CircleAvatar(
-              backgroundColor: Theme.of(context).colorScheme.secondary,
-              child: Icon(
-                Icons.person,
-                color: Theme.of(context).colorScheme.onSecondary,
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: 'البحث عن مستخدمين',
-            onPressed: () => _push(const SearchUserScreen()),
-          ),
-          if (isLargeScreen)
-            IconButton(
-              icon: const Icon(Icons.settings_outlined),
-              tooltip: 'الإعدادات',
-              onPressed: () => _push(const SettingsScreen()),
-            ),
-          if (isLargeScreen)
-            IconButton(
-              icon: const Icon(Icons.add_circle_outline),
-              tooltip: 'إنشاء جديد',
-              onPressed: () => _showCreateMenu(preferDialog: true),
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          const ConnectionStatusBar(),
-          Expanded(
-            child: chatsAsync.when(
-              data: (chats) {
-                if (chats.isEmpty) {
-                  return _buildEmptyState();
-                }
-
-                if (isLargeScreen) {
-                  return _buildLargeScreenHub(chats);
-                }
-
-                return _buildMobileChannelList(chats);
-              },
-              error: (err, stack) => _AutoRetryErrorWidget(
-                onRetry: () => ref.invalidate(userChatsProvider),
-              ),
-              loading: () => const ChatListSkeleton(),
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: isLargeScreen
+      bottomNavigationBar: isLargeScreen
           ? null
-          : FloatingActionButton(
+          : NavigationBar(
+              selectedIndex: _mobileTabIndex,
+              onDestinationSelected: (index) {
+                setState(() => _mobileTabIndex = index);
+              },
+              destinations: [
+                NavigationDestination(
+                  icon: totalUnread > 0
+                      ? Badge.count(
+                          count: totalUnread,
+                          child: const Icon(Icons.chat_bubble_outline_rounded),
+                        )
+                      : const Icon(Icons.chat_bubble_outline_rounded),
+                  selectedIcon: totalUnread > 0
+                      ? Badge.count(
+                          count: totalUnread,
+                          child: const Icon(Icons.chat_bubble_rounded),
+                        )
+                      : const Icon(Icons.chat_bubble_rounded),
+                  label: 'المحادثات',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.people_outline_rounded),
+                  selectedIcon: Icon(Icons.people_rounded),
+                  label: 'جهات الاتصال',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.auto_awesome_outlined),
+                  selectedIcon: Icon(Icons.auto_awesome_rounded),
+                  label: 'الذكاء الاصطناعي',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings_rounded),
+                  label: 'الإعدادات',
+                ),
+              ],
+            ),
+      floatingActionButton: (!isLargeScreen && _mobileTabIndex == 0)
+          ? FloatingActionButton(
+              heroTag: 'home_chats_fab',
               onPressed: () => _showCreateMenu(preferDialog: false),
               child: const Icon(Icons.add_comment_rounded),
-            ).animate().scale(delay: 350.ms),
+            ).animate().scale(delay: 350.ms)
+          : null,
+    );
+  }
+
+  PreferredSizeWidget? _buildAppBar(bool isLargeScreen) {
+    if (!isLargeScreen && _mobileTabIndex != 0) {
+      return null;
+    }
+
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final photoURL = currentUser?.photoURL;
+    final displayName = currentUser?.displayName ?? 'م';
+
+    return AppBar(
+      title: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              color: Theme.of(context)
+                  .colorScheme
+                  .primaryContainer
+                  .withValues(alpha: 0.5),
+              shape: BoxShape.circle,
+            ),
+            child: Image.asset(
+              'assets/images/app_logo_transparent.png',
+              width: 24,
+              height: 24,
+              errorBuilder: (context, error, stackTrace) => Icon(
+                Icons.shield_rounded,
+                color: Theme.of(context).colorScheme.primary,
+                size: 24,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'نيسابا',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.lock_rounded,
+                    size: 10,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    'مشفر E2EE',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+      leading: Padding(
+        padding: const EdgeInsets.all(8),
+        child: InkWell(
+          onTap: () => _push(const ProfileScreen()),
+          borderRadius: BorderRadius.circular(40),
+          child: CircleAvatar(
+            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+            backgroundImage: (photoURL != null && photoURL.isNotEmpty)
+                ? NetworkImage(photoURL)
+                : null,
+            onBackgroundImageError: (photoURL != null && photoURL.isNotEmpty)
+                ? (exception, stackTrace) {}
+                : null,
+            child: Text(
+              displayName.isNotEmpty
+                  ? displayName.characters.first.toUpperCase()
+                  : 'م',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Theme.of(context).colorScheme.onPrimaryContainer,
+              ),
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        IconButton(
+          icon: const Icon(Icons.search_rounded),
+          tooltip: 'البحث عن مستخدمين',
+          onPressed: () => _push(const SearchUserScreen()),
+        ),
+        if (isLargeScreen) ...[
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'الإعدادات',
+            onPressed: () => _push(const SettingsScreen()),
+          ),
+          IconButton(
+            icon: const Icon(Icons.add_circle_outline),
+            tooltip: 'إنشاء جديد',
+            onPressed: () => _showCreateMenu(preferDialog: true),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildMobileChatsTab(AsyncValue<List<ChatRoom>> chatsAsync) {
+    return Column(
+      children: [
+        const ConnectionStatusBar(),
+        Expanded(
+          child: chatsAsync.when(
+            data: (chats) {
+              if (chats.isEmpty) {
+                return _buildEmptyState();
+              }
+              return _buildMobileChannelList(chats);
+            },
+            error: (err, stack) => _AutoRetryErrorWidget(
+              onRetry: () => ref.invalidate(userChatsProvider),
+            ),
+            loading: () => const ChatListSkeleton(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -527,7 +673,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: chips.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (context, index) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final category = chips[index];
                 final selected = _selectedMobileCategory == category;
@@ -620,8 +766,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   List<String> _extractAvailableMobileCategories(List<ChatRoom> chats) {
-    final categories = chats.map(_mobileCategoryForChat).toSet().toList()
-      ..sort(_sortMobileCategories);
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    final hasUnread =
+        chats.any((c) => (c.unreadCounts[currentUserId] ?? 0) > 0);
+    final hasDirect = chats.any((c) => !c.isGroup);
+    final hasGroups = chats.any((c) => c.isGroup);
+
+    final categories = <String>[];
+    if (hasUnread) categories.add(_mobileUnreadCategory);
+    if (hasDirect) categories.add(_mobileDirectCategory);
+    if (hasGroups) categories.add(_mobileGroupsCategory);
+
+    for (final chat in chats) {
+      if (chat.isGroup &&
+          chat.category != null &&
+          chat.category!.trim().isNotEmpty) {
+        final customCat = chat.category!.trim();
+        if (!categories.contains(customCat)) {
+          categories.add(customCat);
+        }
+      }
+    }
     return categories;
   }
 
@@ -640,10 +805,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   bool _matchesMobileFilters(ChatRoom chat) {
-    final category = _mobileCategoryForChat(chat);
-    if (_selectedMobileCategory != _mobileAllCategory &&
-        category != _selectedMobileCategory) {
-      return false;
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    final unreadCount = chat.unreadCounts[currentUserId] ?? 0;
+
+    if (_selectedMobileCategory == _mobileUnreadCategory) {
+      if (unreadCount <= 0) return false;
+    } else if (_selectedMobileCategory == _mobileDirectCategory) {
+      if (chat.isGroup) return false;
+    } else if (_selectedMobileCategory == _mobileGroupsCategory) {
+      if (!chat.isGroup) return false;
+    } else if (_selectedMobileCategory != _mobileAllCategory) {
+      final category = _mobileCategoryForChat(chat);
+      if (category != _selectedMobileCategory) {
+        return false;
+      }
     }
 
     final query = _mobileSearchQuery.trim().toLowerCase();
@@ -656,13 +831,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!chat.isGroup) return _mobileDirectCategory;
     return _normalizedMetaValue(chat.category) ??
         _normalizedMetaValue(chat.source) ??
-        _mobileUncategorized;
+        _mobileGroupsCategory;
   }
 
   String _mobileCategoryLabel(String category) {
     if (category == _mobileAllCategory) return 'الكل';
+    if (category == _mobileUnreadCategory) return 'غير مقروءة';
     if (category == _mobileDirectCategory) return 'محادثات مباشرة';
-    if (category == _mobileUncategorized) return 'غير مصنفة';
+    if (category == _mobileGroupsCategory) return 'المجموعات';
+    if (category == _mobileUncategorized) return 'أخرى';
     return category;
   }
 
@@ -685,10 +862,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   int _sortMobileCategories(String a, String b) {
+    if (a == _mobileUnreadCategory && b != _mobileUnreadCategory) return -1;
+    if (b == _mobileUnreadCategory && a != _mobileUnreadCategory) return 1;
     if (a == _mobileDirectCategory && b != _mobileDirectCategory) return -1;
     if (b == _mobileDirectCategory && a != _mobileDirectCategory) return 1;
-    if (a == _mobileUncategorized && b != _mobileUncategorized) return 1;
-    if (b == _mobileUncategorized && a != _mobileUncategorized) return -1;
+    if (a == _mobileGroupsCategory && b != _mobileGroupsCategory) return -1;
+    if (b == _mobileGroupsCategory && a != _mobileGroupsCategory) return 1;
     return a.toLowerCase().compareTo(b.toLowerCase());
   }
 
@@ -1103,34 +1282,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<void> _showCreateMenu({required bool preferDialog}) async {
     final actions = [
       _ActionEntry(
-        icon: Icons.person_add_outlined,
-        title: 'محادثة مباشرة',
-        subtitle: 'ابحث عن مستخدم وابدأ محادثة آمنة',
+        icon: Icons.person_add_rounded,
+        title: 'محادثة مباشرة جديدة',
+        subtitle: 'ابحث عن مستخدم وابدأ محادثة مشفرة E2EE',
         onTap: () => _push(const SearchUserScreen()),
       ),
       _ActionEntry(
-        icon: Icons.group_add_outlined,
-        title: 'إنشاء مجموعة',
-        subtitle: 'أنشئ مجموعة جديدة للتواصل',
+        icon: Icons.group_add_rounded,
+        title: 'إنشاء مجموعة جديدة',
+        subtitle: 'غرفة محادثة جماعية بتشفير متعدد الأطراف',
         onTap: () => _push(const CreateGroupScreen()),
       ),
       _ActionEntry(
-        icon: Icons.smart_toy_rounded,
-        title: 'مساعد الذكاء الاصطناعي',
-        subtitle: 'افتح محادثة المساعد الذكي',
-        onTap: () => _push(const AiChatScreen()),
-      ),
-      _ActionEntry(
-        icon: Icons.auto_awesome,
-        title: 'محادثة Qwen',
-        subtitle: 'محادثة نصية وبصرية',
-        onTap: () => _push(const QwenChatScreen()),
-      ),
-      _ActionEntry(
-        icon: Icons.image_outlined,
-        title: 'مولد الصور',
-        subtitle: 'أنشئ صورًا باستخدام الذكاء الاصطناعي',
-        onTap: () => _push(const ImageGeneratorScreen()),
+        icon: Icons.auto_awesome_rounded,
+        title: 'استوديو الذكاء الاصطناعي',
+        subtitle: 'المساعد الذكي، Qwen، ومولد الصور',
+        onTap: () {
+          if (!ResponsiveUtils.isLargeScreen(context)) {
+            setState(() => _mobileTabIndex = 2);
+          } else {
+            _push(const AiStudioScreen());
+          }
+        },
       ),
     ];
 
@@ -1138,6 +1311,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       await showDialog<void>(
         context: context,
         builder: (ctx) {
+          final theme = Theme.of(ctx);
           return AlertDialog(
             title: const Text('إنشاء جديد'),
             content: SizedBox(
@@ -1145,12 +1319,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: actions.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
+                separatorBuilder: (context, index) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   final item = actions[index];
                   return ListTile(
-                    leading: Icon(item.icon),
-                    title: Text(item.title),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    tileColor: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.3),
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        item.icon,
+                        color: theme.colorScheme.primary,
+                        size: 22,
+                      ),
+                    ),
+                    title: Text(
+                      item.title,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                     subtitle: Text(item.subtitle),
                     onTap: () {
                       Navigator.of(ctx).pop();
@@ -1168,27 +1361,109 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     await showModalBottomSheet<void>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: actions
-                .map(
-                  (item) => ListTile(
-                    leading: Icon(item.icon),
-                    title: Text(item.title),
-                    subtitle: Text(item.subtitle),
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      item.onTap();
-                    },
+        final theme = Theme.of(ctx);
+        return Container(
+          decoration: BoxDecoration(
+            color: theme.scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: theme.dividerColor.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                )
-                .toList(),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  'بدء جديد',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                for (final item in actions) ...[
+                  Material(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(16),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        item.onTap();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primaryContainer
+                                    .withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(
+                                item.icon,
+                                color: theme.colorScheme.primary,
+                                size: 22,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.title,
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.subtitle,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color:
+                                          theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              size: 14,
+                              color: theme.colorScheme.onSurfaceVariant
+                                  .withValues(alpha: 0.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
           ),
         );
       },

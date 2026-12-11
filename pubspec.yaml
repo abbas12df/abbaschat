@@ -89,6 +89,7 @@ dependencies:
   http: ^1.6.0
   flutter_image_compress: ^2.5.1
   googleapis_auth: ^1.4.1
+  supabase_flutter: ^2.18.3
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4
